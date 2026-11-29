@@ -1,3 +1,11 @@
+# FluxCore
+
+FluxCore is a fork of [MeshCore](https://github.com/meshcore-dev/MeshCore). It adds features such as LR2021 radio support, v2 encryption, find-me ranging, a Meshtastic listening channel and sensor listens, and it stays compatible with MeshCore networks.
+
+Flash it from your browser and read the docs at **[fluxcore.party](https://fluxcore.party)** ([docs](https://fluxcore.party/docs/)). Feature docs are in [docs/](docs/), and firmware releases are on [GitHub Releases](https://github.com/beala/MeshCore/releases).
+
+The rest of this README is from upstream MeshCore.
+
 ## About MeshCore
 
 MeshCore is a lightweight, portable C++ library that enables multi-hop packet routing for embedded projects using LoRa and other packet radios. It is designed for developers who want to create resilient, decentralized communication networks that work without the internet.
