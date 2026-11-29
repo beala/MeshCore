@@ -1,6 +1,8 @@
 # FluxCore
 
-FluxCore is a fork of [MeshCore](https://github.com/meshcore-dev/MeshCore). It adds features such as LR2021 radio support, v2 encryption, find-me ranging, a Meshtastic listening channel and sensor listens, and it stays compatible with MeshCore networks.
+FluxCore is a fork of [MeshCore](https://github.com/meshcore-dev/MeshCore). It stays compatible with MeshCore networks and adds features such as v2 encryption, find-me ranging, a Meshtastic listening channel and sensor listens.
+
+Mainline MeshCore already supports the LR2021 radio. FluxCore goes further and uses what [lr2021-re](https://github.com/beala/lr2021-re) found by reverse engineering the chip's firmware: undocumented commands and custom Patch RAM code. That is how, for example, the Meshtastic channel runs on the chip's own background scanner.
 
 Flash it from your browser and read the docs at **[fluxcore.party](https://fluxcore.party)** ([docs](https://fluxcore.party/docs/)). Feature docs are in [docs/](docs/), and firmware releases are on [GitHub Releases](https://github.com/beala/MeshCore/releases).
 
