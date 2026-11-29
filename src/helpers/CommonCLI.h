@@ -75,6 +75,7 @@ public:
   uint8_t radio_fem_txgain = 0; // LoRa FEM TX gain setting
   uint8_t path_hash_mode = 0;   // which path mode to use when sending
   uint8_t loop_detect = 0;
+  uint8_t route_admins_only = 0;   // 'set route admins': route-building packets only for admins (RoutingPolicy.h)
   uint8_t cad_enabled = 0;      // hardware Channel Activity Detection before TX (boolean)
   uint8_t extra_sf[4];
 
@@ -223,6 +224,7 @@ private:
       def("f_max_uns", _parent->flood_max_unscoped);
       def("f_max_adv", _parent->flood_max_advert);
       def("loop", _parent->loop_detect);
+      def("admins", _parent->route_admins_only);
     }
   public:
     RepeatPrefs(NodePrefs* parent) : _parent(parent) { }

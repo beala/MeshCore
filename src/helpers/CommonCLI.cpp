@@ -580,6 +580,19 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
       savePrefs();
       strcpy(reply, "OK");
     }
+  } else if (memcmp(config, "route ", 6) == 0) {
+    config += 6;
+    if (memcmp(config, "admins", 6) == 0) {
+      _prefs->route_admins_only = 1;
+      savePrefs();
+      strcpy(reply, "OK - DMs, logins and admin only for admins; floods for all");
+    } else if (memcmp(config, "all", 3) == 0) {
+      _prefs->route_admins_only = 0;
+      savePrefs();
+      strcpy(reply, "OK");
+    } else {
+      strcpy(reply, "Error, must be: admins or all");
+    }
   } else if (sender_timestamp == 0 && memcmp(config, "freq ", 5) == 0) {
     _prefs->freq = atof(&config[5]);
     savePrefs();
@@ -737,6 +750,8 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
     } else {
       strcpy(reply, "> strict");
     }
+  } else if (memcmp(config, "route", 5) == 0) {
+    strcpy(reply, _prefs->route_admins_only ? "> admins" : "> all");
   } else if (memcmp(config, "public.key", 10) == 0) {
     strcpy(reply, "> ");
     mesh::Utils::toHex(&reply[2], _callbacks->getSelfId().pub_key, PUB_KEY_SIZE);

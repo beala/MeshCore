@@ -26,6 +26,20 @@ How often it scans:
 4. Turn it on: `geo on`.
 5. `geo` shows what it's doing, for example `home, 3 home APs, radio asleep 712s, scan in 190s`.
 
+### Routing only for its owner
+
+A repeater that moves is a problem for direct routing: someone's phone learns a route through it, the car drives off, and the route breaks. So the car repeater routes direct messages only for its admins (anyone who has logged in to it with the admin password, or been given admin rights with `setperm`). For everyone else it relays only floods that never turn into a route.
+
+- **Relayed for everyone:** adverts, channel messages, flood ACKs.
+- **Only to or from an admin:** DMs, logins and remote admin of other nodes, status and telemetry requests, the path replies that set up a route. Everything direct.
+- **Logging in to the car itself** works for anyone, as always.
+
+So the car only shows up in routes that start or end at you. Those routes break when the car moves anyway, because your phone is in it. Nobody else's routes are affected.
+
+It's on by default in this firmware. `get route` shows it; `set route all` routes for everyone like a normal repeater, and `set route admins` turns it back on. With no admins saved, it routes for nobody.
+
+DMs and requests carry only a 1-byte hash of each end's key, so about 1 in 256 other nodes look like an admin and are routed too. Logins carry the full key, so they're matched exactly.
+
 ## Commands
 
 From the repeater's command line, over USB or remote admin.

@@ -111,3 +111,120 @@ int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
+// ---- admins-only routing ('set route admins') ----
+
+static const uint8_t ADMIN_HASH = 0xA1;
+static const uint8_t OTHER_HASH = 0x42;
+static uint8_t ADMIN_KEY[PUB_KEY_SIZE];
+
+struct AdminFilter {
+  bool fwd(const Packet& p) {
+    return isAdminsOnlyForwardAllowed(&p,
+      [](const uint8_t* h) { return *h == ADMIN_HASH; },
+      [](const uint8_t* k) { return memcmp(k, ADMIN_KEY, PUB_KEY_SIZE) == 0; });
+  }
+};
+
+static Packet makeAddressed(uint8_t route_type, uint8_t payload_type, uint8_t dest, uint8_t src) {
+  Packet p;
+  p.header = route_type | (payload_type << PH_TYPE_SHIFT);
+  p.setPathHashSizeAndCount(1, 1);
+  p.payload[0] = dest;
+  p.payload[1] = src;
+  p.payload_len = 20;
+  return p;
+}
+
+static Packet makeLogin(uint8_t route_type, const uint8_t* sender_key) {
+  Packet p;
+  p.header = route_type | (PAYLOAD_TYPE_ANON_REQ << PH_TYPE_SHIFT);
+  p.setPathHashSizeAndCount(1, 0);
+  p.payload[0] = OTHER_HASH;
+  memcpy(&p.payload[1], sender_key, PUB_KEY_SIZE);
+  p.payload_len = 1 + PUB_KEY_SIZE + 18;
+  return p;
+}
+
+static Packet makeOther(uint8_t route_type, uint8_t payload_type) {
+  Packet p;
+  p.header = route_type | (payload_type << PH_TYPE_SHIFT);
+  p.setPathHashSizeAndCount(1, 1);
+  p.payload_len = 10;
+  return p;
+}
+
+static const uint8_t ADDRESSED[] = { PAYLOAD_TYPE_TXT_MSG, PAYLOAD_TYPE_REQ, PAYLOAD_TYPE_RESPONSE, PAYLOAD_TYPE_PATH };
+static const uint8_t ROUTES[] = { ROUTE_TYPE_FLOOD, ROUTE_TYPE_TRANSPORT_FLOOD, ROUTE_TYPE_DIRECT, ROUTE_TYPE_TRANSPORT_DIRECT };
+
+TEST(AdminsOnly, AddressedPacketsToOrFromAnAdminAreForwarded) {
+  AdminFilter f;
+  for (uint8_t t : ADDRESSED) for (uint8_t r : ROUTES) {
+    EXPECT_TRUE(f.fwd(makeAddressed(r, t, ADMIN_HASH, OTHER_HASH))) << "to admin, type=" << (int)t << " route=" << (int)r;
+    EXPECT_TRUE(f.fwd(makeAddressed(r, t, OTHER_HASH, ADMIN_HASH))) << "from admin, type=" << (int)t << " route=" << (int)r;
+  }
+}
+
+TEST(AdminsOnly, AddressedPacketsBetweenOthersAreDropped) {
+  AdminFilter f;
+  for (uint8_t t : ADDRESSED) for (uint8_t r : ROUTES) {
+    EXPECT_FALSE(f.fwd(makeAddressed(r, t, OTHER_HASH, 0x43))) << "type=" << (int)t << " route=" << (int)r;
+  }
+}
+
+TEST(AdminsOnly, TruncatedAddressedPacketIsDropped) {
+  AdminFilter f;
+  auto p = makeAddressed(ROUTE_TYPE_FLOOD, PAYLOAD_TYPE_TXT_MSG, ADMIN_HASH, ADMIN_HASH);
+  p.payload_len = 1;
+  EXPECT_FALSE(f.fwd(p));
+}
+
+TEST(AdminsOnly, LoginsOnlyFromAnAdminKey) {
+  AdminFilter f;
+  memset(ADMIN_KEY, 0x5A, sizeof(ADMIN_KEY));
+  uint8_t other_key[PUB_KEY_SIZE];
+  memset(other_key, 0x5A, sizeof(other_key));
+  other_key[PUB_KEY_SIZE - 1] = 0x00;   // same hash byte, different key
+  for (uint8_t r : ROUTES) {
+    EXPECT_TRUE(f.fwd(makeLogin(r, ADMIN_KEY))) << "route=" << (int)r;
+    EXPECT_FALSE(f.fwd(makeLogin(r, other_key))) << "route=" << (int)r;
+  }
+  auto short_login = makeLogin(ROUTE_TYPE_FLOOD, ADMIN_KEY);
+  short_login.payload_len = PUB_KEY_SIZE;
+  EXPECT_FALSE(f.fwd(short_login));
+}
+
+TEST(AdminsOnly, LoginToAnAdminHashIsNotEnough) {
+  AdminFilter f;
+  memset(ADMIN_KEY, 0x5A, sizeof(ADMIN_KEY));
+  uint8_t other_key[PUB_KEY_SIZE];
+  memset(other_key, 0x11, sizeof(other_key));
+  auto p = makeLogin(ROUTE_TYPE_FLOOD, other_key);
+  p.payload[0] = ADMIN_HASH;
+  EXPECT_FALSE(f.fwd(p));
+}
+
+TEST(AdminsOnly, NonRouteFloodsAreForwarded) {
+  AdminFilter f;
+  const uint8_t types[] = { PAYLOAD_TYPE_ADVERT, PAYLOAD_TYPE_GRP_TXT, PAYLOAD_TYPE_GRP_DATA, PAYLOAD_TYPE_ACK,
+                            PAYLOAD_TYPE_MULTIPART, PAYLOAD_TYPE_CONTROL, PAYLOAD_TYPE_RAW_CUSTOM };
+  for (uint8_t t : types) {
+    EXPECT_TRUE(f.fwd(makeOther(ROUTE_TYPE_FLOOD, t))) << "type=" << (int)t;
+    EXPECT_TRUE(f.fwd(makeOther(ROUTE_TYPE_TRANSPORT_FLOOD, t))) << "type=" << (int)t;
+  }
+}
+
+TEST(AdminsOnly, UnaddressedDirectAcksAndTracesAreForwarded) {
+  AdminFilter f;
+  for (uint8_t t : { PAYLOAD_TYPE_ACK, PAYLOAD_TYPE_MULTIPART, PAYLOAD_TYPE_TRACE }) {
+    EXPECT_TRUE(f.fwd(makeOther(ROUTE_TYPE_DIRECT, t))) << "type=" << (int)t;
+  }
+}
+
+TEST(AdminsOnly, OtherDirectPacketsAreDropped) {
+  AdminFilter f;
+  for (uint8_t t : { PAYLOAD_TYPE_ADVERT, PAYLOAD_TYPE_GRP_TXT, PAYLOAD_TYPE_GRP_DATA, PAYLOAD_TYPE_RAW_CUSTOM }) {
+    EXPECT_FALSE(f.fwd(makeOther(ROUTE_TYPE_DIRECT, t))) << "type=" << (int)t;
+    EXPECT_FALSE(f.fwd(makeOther(ROUTE_TYPE_TRANSPORT_DIRECT, t))) << "type=" << (int)t;
+  }
+}

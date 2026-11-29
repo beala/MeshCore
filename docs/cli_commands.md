@@ -537,6 +537,22 @@ Refer to the node's manual for the correct settings to use.
 
 ---
 
+#### View or change who this repeater routes for
+**Usage:**
+- `get route`
+- `set route <who>`
+
+**Parameters:**
+- `who`:
+  - `all`: a normal repeater
+  - `admins`: DMs, requests, responses, path returns and logins (the packets that set up a direct route) are relayed, flood or direct, only when an admin of this repeater is the source or destination. Direct ACKs and traces are relayed. Other floods (adverts, channel messages, flood ACKs) are relayed for everyone; other direct packets are dropped
+
+**Default:** `all` (`admins` on the T1000-E car repeater)
+
+**Note:** For a mobile repeater (a car): it never appears in a direct route that doesn't end at its owner, so it can't break other people's routes when it moves. Admins are the access list entries with admin rights. DMs and requests carry 1-byte hashes, so some other nodes match an admin by chance; logins are matched by full key.
+
+---
+
 #### View or change the retransmit delay factor for flood traffic
 **Usage:**
 - `get txdelay`

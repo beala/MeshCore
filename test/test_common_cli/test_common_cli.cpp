@@ -26,7 +26,7 @@ const char* const WORDS[] = {
   "powersaving", "powersaving off", "powersaving on", "prv.key", "public.key", "pwrmgt.bootmv",
   "pwrmgt.bootreason", "pwrmgt.source", "pwrmgt.support", "region", "region def", "region home",
   "region list", "region put", "region remove", "region load", "region save", "region allowf",
-  "region denyf", "repeat", "role", "sensor get", "sensor list", "sensor set", "stats-core",
+  "region denyf", "repeat", "role", "route", "route admins", "route all", "sensor get", "sensor list", "sensor set", "stats-core",
   "stats-packets", "stats-radio", "tempradio", "time", "ver", "prefs", "share", "rx", "power",
 };
 
@@ -105,6 +105,18 @@ public:
   mesh::Packet* getNextInbound(uint32_t) override { return nullptr; }
 };
 }  // namespace
+
+TEST(CommonCLI, RouteAdminsRoundTrips) {
+  Rig rig;
+  EXPECT_EQ(rig.run("get route"), "> all");
+  EXPECT_EQ(rig.run("set route admins").rfind("OK", 0), 0u);
+  EXPECT_EQ(rig.prefs.route_admins_only, 1);
+  EXPECT_EQ(rig.run("get route"), "> admins");
+  EXPECT_EQ(rig.run("set route bogus").rfind("Error", 0), 0u);
+  EXPECT_EQ(rig.prefs.route_admins_only, 1);
+  EXPECT_EQ(rig.run("set route all"), "OK");
+  EXPECT_EQ(rig.prefs.route_admins_only, 0);
+}
 
 TEST(StatsFormatHelper, CoreStatsFitWithLargestValues) {
   TestBoard board;

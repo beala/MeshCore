@@ -23,6 +23,42 @@ inline bool isFloodHopLimitExceeded(const Packet* packet, uint8_t flood_max,
 }
 
 /**
+ * \brief  Admins-only routing ('set route admins'), for a mobile repeater such as a car.
+ *
+ *  Floods that build a direct route (TXT_MSG, REQ, RESPONSE, PATH, ANON_REQ) are relayed
+ *  only when an admin is the source or destination, so the repeater's hash lands only in
+ *  paths that end at an admin. Direct packets of those types: the same test. Direct ACK,
+ *  MULTIPART (ACKs) and TRACE carry no addresses and are let through: the repeater is only
+ *  ever in admin paths. Any other direct packet is dropped. Every other flood (adverts,
+ *  channel messages, flood ACKs, ...) is relayed as usual: those never become a route.
+ *
+ * \param  is_admin_hash  bool(const uint8_t* hash): a 1-byte (PATH_HASH_SIZE) node hash
+ *                        matches an admin. Hashes are short, so other nodes can match too.
+ * \param  is_admin_key   bool(const uint8_t* pub_key): a full public key is an admin's
+ * \returns  true if the packet may be forwarded
+ */
+template <typename IsAdminHash, typename IsAdminKey>
+bool isAdminsOnlyForwardAllowed(const Packet* packet, IsAdminHash is_admin_hash, IsAdminKey is_admin_key) {
+  switch (packet->getPayloadType()) {
+    case PAYLOAD_TYPE_TXT_MSG:
+    case PAYLOAD_TYPE_REQ:
+    case PAYLOAD_TYPE_RESPONSE:
+    case PAYLOAD_TYPE_PATH:    // dest hash, src hash, MAC + data
+      if (packet->payload_len < 2 * PATH_HASH_SIZE) return false;
+      return is_admin_hash(&packet->payload[0]) || is_admin_hash(&packet->payload[PATH_HASH_SIZE]);
+    case PAYLOAD_TYPE_ANON_REQ:   // dest hash, sender's pub key, MAC + data: a login, the sender must be an admin
+      if (packet->payload_len < PATH_HASH_SIZE + PUB_KEY_SIZE) return false;
+      return is_admin_key(&packet->payload[PATH_HASH_SIZE]);
+    case PAYLOAD_TYPE_ACK:
+    case PAYLOAD_TYPE_MULTIPART:
+    case PAYLOAD_TYPE_TRACE:
+      return true;
+    default:
+      return !packet->isRouteDirect();
+  }
+}
+
+/**
  * \brief  How a server routes a reply back to the requesting client.
  */
 enum ReplyRoute : uint8_t {

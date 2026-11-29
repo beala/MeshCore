@@ -585,6 +585,23 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
       return false;
     }
   }
+  if (_prefs.route_admins_only) {
+    auto is_admin_hash = [this](const uint8_t* hash) {
+      for (int i = 0; i < acl.getNumClients(); i++) {
+        auto c = acl.getClientByIdx(i);
+        if (c->isAdmin() && c->id.isHashMatch(hash)) return true;
+      }
+      return false;
+    };
+    auto is_admin_key = [this](const uint8_t* pub_key) {
+      auto c = acl.getClient(pub_key, PUB_KEY_SIZE);
+      return c != NULL && c->isAdmin();
+    };
+    if (!mesh::isAdminsOnlyForwardAllowed(packet, is_admin_hash, is_admin_key)) {
+      MESH_DEBUG_PRINTLN("allowPacketForward: route admins, not for an admin");
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1063,6 +1080,9 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.interference_threshold = 0; // disabled
   _prefs.cad_enabled = 0;            // hardware CAD before TX (off by default; 'set cad on')
   _prefs.loop_detect = LOOP_DETECT_MINIMAL;
+#if defined(GEOFENCE_WIFI)
+  _prefs.route_admins_only = 1;      // car repeater: only in direct routes that end at its owner
+#endif
 
   // bridge defaults
   _prefs.bridge_enabled = 1;    // enabled
