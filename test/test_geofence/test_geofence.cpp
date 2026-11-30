@@ -425,6 +425,25 @@ TEST(GeoFenceCli, StatsFits) {
   EXPECT_LT(strlen(c.reply), 160u);
 }
 
+TEST(GeoFenceCli, StatsShareAsleep) {
+  Cli c;
+  c.cmd("geo stats");
+  EXPECT_NE(nullptr, strstr(c.reply, "asleep 0% of 0h 0m"));
+  c.cmd("geo force home");                      // asleep from 1 s after boot
+  c.now = 3 * 3600000u + 1000;
+  c.cmd("geo stats");
+  EXPECT_NE(nullptr, strstr(c.reply, "asleep 100% of 3h 0m"));
+  c.cmd("geo force away");
+  c.cmd("geo force auto");
+  c.now = 4 * 3600000u + 1000;                  // the fourth hour repeating
+  c.cmd("geo stats");
+  EXPECT_NE(nullptr, strstr(c.reply, "asleep 75% of 4h 0m"));
+  c.now = 49u * 86400000u;                      // days: "49d 0h", and still fits
+  c.cmd("geo stats");
+  EXPECT_NE(nullptr, strstr(c.reply, " of 49d 0h"));
+  EXPECT_LT(strlen(c.reply), 100u);
+}
+
 int main(int argc, char **argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

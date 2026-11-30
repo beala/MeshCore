@@ -60,7 +60,7 @@ From the repeater's command line, over USB or remote admin.
 | `geo force auto` | Back to normal |
 | `geo scan` | Scan now and say whether home was seen |
 | `geo log` | The last 48 events with uptime, signal and battery (USB shows all, remote admin the newest that fit) |
-| `geo stats` | Counts since boot: scans, home hits, misses, failures, state changes, motion, button, time asleep |
+| `geo stats` | Counts since boot: scans, home hits, misses, failures, state changes, motion, button, and the share of the time asleep: `asleep 91% of 6d 4h` means up 6 days 4 hours since the last restart, radio off for 91% of it and repeating for the rest |
 
 Commands for checking the hardware: `wifi scan [ms 20-190] [b|g|*] [mode]` lists the access points it hears, and `motion` shows the motion sensor's state.
 

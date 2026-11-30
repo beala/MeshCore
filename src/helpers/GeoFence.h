@@ -299,7 +299,7 @@ public:
 //   geo check <5-1440>          minutes between backup scans at home
 //   geo awake <1-240>           minutes the button keeps the radio on
 //   geo force home|away|auto    home = pinned asleep with no scans (battery soak)
-//   geo stats
+//   geo stats                   counts since boot, and the share of that time asleep ("asleep 91% of 6d 4h")
 // changed: a pref changed (caller saves). restart: the caller should call begin() (on/off).
 // Returns true if it was a geo command.
 inline bool handleGeoCommand(GeoFence& geo, GeoFencePrefs& p, const char* cmd, uint32_t now,
@@ -391,10 +391,17 @@ inline bool handleGeoCommand(GeoFence& geo, GeoFencePrefs& p, const char* cmd, u
   }
   if (strcmp(a, "stats") == 0) {
     const GeoFence::Stats& s = geo.stats();
-    snprintf(reply, 160, "> scans %lu home %lu miss %lu fail %lu, to home %lu leaving %lu away %lu, motion %lu btn %lu, asleep %lum",
+    // asleep: the share of the time since boot with the radio off (parked at home), the rest it was repeating.
+    // Both counts are in ms and go round after 49 days up.
+    const uint32_t up_m = now / 60000, asleep_m = geo.homeMillis(now) / 60000;
+    const unsigned pct = up_m ? (unsigned)((asleep_m * 100ull + up_m / 2) / up_m) : 0;
+    char up[16];
+    if (up_m >= 1440) snprintf(up, sizeof(up), "%lud %luh", (unsigned long)(up_m / 1440), (unsigned long)(up_m % 1440 / 60));
+    else snprintf(up, sizeof(up), "%luh %lum", (unsigned long)(up_m / 60), (unsigned long)(up_m % 60));
+    snprintf(reply, 160, "> scans %lu home %lu miss %lu fail %lu, to home %lu leaving %lu away %lu, motion %lu btn %lu, asleep %u%% of %s",
              (unsigned long)s.scans, (unsigned long)s.saw_home, (unsigned long)s.missed, (unsigned long)s.failed,
              (unsigned long)s.to_home, (unsigned long)s.to_leaving, (unsigned long)s.to_away,
-             (unsigned long)s.motion, (unsigned long)s.button, (unsigned long)(geo.homeMillis(now) / 60000));
+             (unsigned long)s.motion, (unsigned long)s.button, pct > 100 ? 100 : pct, up);
     return true;
   }
   return false;   // "geo home set/add", "geo scan", "geo log", or unknown: the caller's
