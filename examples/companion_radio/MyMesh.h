@@ -269,6 +269,11 @@ private:
   char _console_cmd[MAX_FRAME_SIZE + 1];
   unsigned long _console_due;    // when to confirm the pending command
   bool _console_offer_pending;   // offer a takeover, because the user sent a message from a backup
+  bool _reboot_pending = false;  // 'reboot': restart once its reply and confirmation are out (checkReboot)
+  unsigned long _reboot_at = 0;
+  uint32_t _rebooted_ts = 0;
+  bool _console_ran_reboot = false;   // the pending reboot was typed in the console     // timestamp of the console 'reboot' that restarted this run (reboot_ts)
+  void checkReboot();
   uint32_t _console_last_ts;     // timestamp of the last console command, to spot the app resending it
   bool _takeover_offered;        // the last console note offered a takeover, so "yes" accepts it
   ChatRef _console_from;         // the chat the pending command was typed in

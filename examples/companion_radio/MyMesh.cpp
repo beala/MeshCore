@@ -413,6 +413,21 @@ bool MyMesh::handleCloneCommand(const char* command, char* reply) {
 // ---------- console contact ----------
 
 #define CONSOLE_NAME  "Radio console"
+// The last console command's timestamp, kept through a restart. 'reboot' typed in a chat restarts
+// the radio; if the app didn't hear it was delivered, it sends it again after the restart, and
+// without this the radio would run it again, and again (a boot loop)
+#define REBOOT_TS_MAGIC  0x52425453u   // "RBTS"
+#if defined(NRF52_PLATFORM)
+static uint32_t reboot_ts[2] __attribute__((noinit));   // magic, timestamp: RAM startup doesn't clear
+#elif defined(ESP32)
+static RTC_NOINIT_ATTR uint32_t reboot_ts[2];
+#else
+static uint32_t reboot_ts[2];
+#endif
+
+#define REBOOT_DELAY_MS   1500    // 'reboot': time for the reply and the app's confirmation to go out
+#define REBOOT_WAIT_MS    10000   // ...but no longer than this, even if something is still queued
+
 #define CONSOLE_CONFIRM_DELAY  300   // ms: give the app time to note the ACK code before it's confirmed
 
 void MyMesh::fillConsoleContact(ContactInfo& c) {
@@ -442,6 +457,15 @@ void MyMesh::consoleNote(const char* text) {
   uint32_t ts = getRTCClock()->getCurrentTimeUnique();
   _console_lastmod = ts;
   queueMessage(c, TXT_TYPE_PLAIN, &pkt, ts, NULL, 0, text);
+}
+
+void MyMesh::checkReboot() {
+  if (!_reboot_pending || !millisHasNowPassed(_reboot_at)) return;
+  bool waiting = _serial->hasPendingWrite() || _serial->isWriteBusy() || _mgr->getOutboundTotal() > 0;
+  if (waiting && !millisHasNowPassed(_reboot_at + REBOOT_WAIT_MS - REBOOT_DELAY_MS)) return;
+  reboot_ts[0] = REBOOT_TS_MAGIC;   // so a resent 'reboot' isn't run again after the restart
+  reboot_ts[1] = _console_ran_reboot ? _console_last_ts : 0;
+  board.reboot();   // doesn't return
 }
 
 void MyMesh::checkConsole() {
@@ -494,6 +518,8 @@ void MyMesh::checkConsole() {
       else strcpy(reply, "Nothing to confirm. Send \"help\".");
     } else if (!handleCommand(cmd, 0, reply)) {
       strcpy(reply, "Unknown command. Send \"help\".");
+    } else if (_reboot_pending) {
+      _console_ran_reboot = true;
     }
   }
   if (_find_started) {   // a find request went out: its answer shows in this chat
@@ -522,7 +548,7 @@ void MyMesh::queueChatCommand(const ChatRef& from, uint32_t ts, const char* text
     writeErrFrame(ERR_CODE_TABLE_FULL);   // still running the last one
     return;
   }
-  if (ts != 0 && ts == _console_last_ts) {
+  if (ts != 0 && (ts == _console_last_ts || ts == _rebooted_ts)) {
     _console_cmd[0] = 0;   // the app is resending a command it sent: confirm it, but don't run it again
   } else {
     if (len < 0) len = 0;
@@ -1367,6 +1393,8 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
   _console_lastmod = 0;
   _console_cmd[0] = 0;
   _console_last_ts = 0;
+  if (reboot_ts[0] == REBOOT_TS_MAGIC) _rebooted_ts = reboot_ts[1];   // see reboot_ts
+  reboot_ts[0] = 0;
   _console_due = 0;
   _console_offer_pending = false;
   _takeover_offered = false;
@@ -2850,7 +2878,11 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
 #endif
   if (strcmp(command, "reboot") == 0) {
-    board.reboot(); // doesn't return
+    // not at once: the reply, and in a chat the app's "delivered", must get out first, or the
+    // app sends the command again after the restart (checkReboot)
+    _reboot_pending = true;
+    _reboot_at = futureMillis(REBOOT_DELAY_MS);
+    strcpy(reply, "OK, restarting");
     return true;
   }
 
@@ -3796,6 +3828,7 @@ void MyMesh::loop() {
   } else {
     checkSerialInterface();
     checkConsole();
+    checkReboot();
 #if defined(ENABLE_WIFI_INTERFACE) && defined(RP2040_PLATFORM) && !defined(ENABLE_USB_INTERFACE)
     // RP2040 WiFi builds are headless and have no way into the rescue CLI (that needs a
     // display + long-press), so serve config commands on the otherwise unused USB serial
