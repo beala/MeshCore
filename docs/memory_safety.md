@@ -1,7 +1,7 @@
 # Memory safety checks
 
 How this fork catches buffer overruns and other memory errors before they reach a radio, and the
-plan for the part that isn't covered yet: the companion firmware's own code.
+plan for what isn't covered yet in the companion firmware's own code.
 
 ## What runs today
 
@@ -12,7 +12,7 @@ plan for the part that isn't covered yet: the companion firmware's own code.
 | Hard faults and hangs reboot and report (nRF52) | `src/helpers/NRF52Board.cpp` | a fault (bad pointer, bus error) or a CPU stuck for 30 s without the main loop coming round. Without this, the default fault handler spins forever and the board, USB included, stays frozen. Instead it reboots and the next `uptime` says eg. "The run before crashed: hard fault at 0x00032e36 (lr ..., cfsr ..., task loop)"; `arm-none-eabi-addr2line -f -C -e firmware.elf 0x00032e36` gives the function |
 | Host tests under AddressSanitizer + UBSan | `env:native_asan`, `native_crypto`, `native_entropy`, `native_kiss_modem`, `native_cli`, `native_meshtastic` | out-of-bounds reads and writes, use after free, leaks, undefined behavior, in the code the tests run |
 | Every repeater/room CLI command | `env:native_cli`, `test/test_common_cli` | a reply or argument copy that doesn't fit the firmware's 160-byte buffers |
-| Fuzzers (libFuzzer + ASAN + UBSan) | `test/fuzz/` | the same errors, on millions of generated inputs: CLI command sequences (`fuzz_cli`), radio packets into a chat node (`fuzz_mesh`) and Meshtastic packets into the decoder (`fuzz_meshtastic`) |
+| Fuzzers (libFuzzer + ASAN + UBSan) | `test/fuzz/` | the same errors, on millions of generated inputs: CLI command sequences (`fuzz_cli`), radio packets into a chat node (`fuzz_mesh`), Meshtastic packets into the decoder (`fuzz_meshtastic`), and phone app frames into the whole companion firmware (`fuzz_companion`) |
 
 The Custom Builds workflow runs all the host test envs and a minute of each fuzzer before every
 release; a failure stops the release.
@@ -39,15 +39,52 @@ A fuzzer finding is saved in `.pio/fuzz/findings/` and replays with `.pio/fuzz/f
   harness checks every pool packet came back; a packet the mesh code never frees would slowly empty
   the pool on a radio.
 
-## Not covered yet: the companion's own code
+### The companion fuzzer (`fuzz_companion`)
 
-No host test compiles `examples/companion_radio/MyMesh.cpp` (about 3,500 lines),
-`MyMeshFind.cpp` or `DataStore.cpp`. They get the compiler checks and stack canaries, and the
-layers under them (`Mesh`, `BaseChatMesh`, `CommonRadioPrefs`, `NodePrefs`) are tested and fuzzed.
-But the companion's own handling isn't: its CLI and console (about 130 writes into reply buffers),
-the phone protocol frames, slash commands, clone takeover, find/range, and the push frames it
-sends the app. Most of this fork's features live there, and the console overrun that froze the
-NiceRF was there.
+It builds the real companion (`examples/companion_radio`: `MyMesh*.cpp`, `DataStore.cpp`) and all
+of `src/` on the PC, and feeds it what a connected app can send: any sequence of command frames
+(add/update contact, send message, set channel, CLI command 66, sign, import, radio settings...).
+
+- **Stand-ins.** `test/companion_mocks` (ahead of `test/cli_mocks` on the include path) has the
+  board globals: `board`, `radio_driver`, `rtc_clock`, `sensors`, `radio_new_identity()`, plus a
+  CayenneLPP that writes real bytes. `reboot`, `power off` and OTA throw out of the input, since on a
+  radio nothing after them runs. `test/cli_mocks/Arduino.h` with `-DMOCK_MILLIS_TICK=1` moves time on
+  a millisecond per `millis()` read, so wait loops end. `DataStore::formatFileSystem()` has a host
+  branch (`MESHCORE_HOST_TEST`) for the in-memory filesystem.
+- **Replays.** Every input starts a fresh companion on an empty filesystem, with fixed RNG seeds
+  (rweather's `RNG`, `std::rand`, the mesh RNG and the identity), so a finding replays from its file.
+  The statics in `MyMeshClone.cpp` (the clone session) aren't reset; clone needs the LR2021 link,
+  which the host radio doesn't have, so they stay idle.
+- **Input format.** A length byte, then that many bytes as one app frame, cut to `MAX_FRAME_SIZE`
+  as the serial link does; a 0 length byte lets a second pass. After the frame the buffer is filled
+  with junk, as on the radio. The main loop runs after each item and 20 times at the end.
+- **Checks.** ASAN and UBSan; every frame the companion writes back must fit `MAX_FRAME_SIZE` (the
+  real links drop bigger ones); and after every item, every contact name, channel name and
+  prefs string must end inside its field. That last check matters because most companion buffers
+  are members of `MyMesh`, and ASAN can't see an overrun from one member into the next. With
+  upstream's contact-name fix taken out, it reports "contact name is not terminated" at once.
+- **Seeds.** `FUZZ_WRITE_SEEDS=<dir>` writes 53 inputs: APP_START followed by one valid frame of each
+  command, and CLI commands from several features. `run.sh` does this every run and adds
+  `test/fuzz/cli.dict`.
+- **Found so far** (first soak, 29 Nov 2026): `CMD_SET_TUNING_PARAMS` took any value. An airtime
+  factor in the millions held every send in the queue for days, and `CMD_GET_TUNING_PARAMS`
+  overflowed converting it back. Now it's clamped as loading the prefs is (rx delay 0–20, airtime
+  0–9). The build also flagged the rescue console's `cat`, which put the whole file on the 4 KB loop
+  stack; it now prints 64 bytes at a time.
+- **Soaking it:** `.pio/fuzz/fuzz_companion -jobs=14 -workers=14 -max_total_time=900 -timeout=10
+  -max_len=2000 -dict=test/fuzz/cli.dict .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion`.
+  Don't use `-fork`: this libFuzzer crashes in its own fork mode (`secondsSinceProcessStartUp`).
+- **Not reached.** Features that need the LR2021 or hardware: ranging, the side listens (Meshtastic,
+  weather, aircraft, meters receive), clone transfers, the screen UI, Wi-Fi and haptics. The
+  radio side of the companion (`fuzz_companion_radio` below) isn't done either.
+
+## Not covered yet: the rest of the companion
+
+`fuzz_companion` (above) now builds the whole companion on the PC and fuzzes the phone frames;
+that was steps 1 (as part of `test/fuzz/build.sh`, not yet a `pio test` env) and 3 below. Still not
+covered: every companion command run once under ASAN as a test (step 2), and radio packets into the
+full companion (step 4): chat commands, clone takeover, find/range replies and the push frames it
+sends the app after a packet arrives.
 
 ### Plan
 

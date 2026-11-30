@@ -10,6 +10,7 @@
 #   .pio/fuzz/fuzz_clone -max_len=2000 -max_total_time=60 .pio/fuzz/corpus_clone
 #   .pio/fuzz/fuzz_damaged -max_len=300 -max_total_time=60 .pio/fuzz/corpus_damaged
 #   .pio/fuzz/fuzz_geo -max_len=400 -max_total_time=60 .pio/fuzz/corpus_geo
+#   .pio/fuzz/fuzz_companion -dict=test/fuzz/cli.dict -max_len=2000 -max_total_time=60 .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion
 set -e
 cd "$(dirname "$0")/../.."
 CRYPTO=.pio/libdeps/native_cli/Crypto
@@ -93,3 +94,23 @@ clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize=shif
   $CRYPTO/SHA256.cpp $CRYPTO/SHA512.cpp $CRYPTO/HKDF.cpp $CRYPTO/Hash.cpp $CRYPTO/Crypto.cpp \
   .pio/fuzz/obj/fe.o -o .pio/fuzz/fuzz_clone
 echo "built .pio/fuzz/fuzz_clone"
+
+# The whole companion firmware (examples/companion_radio) fed frames from the phone app, with the
+# board, radio and clock from test/companion_mocks and real crypto. Its ~60 sources are compiled in
+# parallel; the clock-chip drivers need I2C and aren't used, so they're left out.
+COMPANION_FLAGS="-std=c++17 -g -O1 -fsanitize=address,undefined -fno-sanitize=shift-base -fno-sanitize-recover=all
+  -DMESHCORE_HOST_TEST -DMOCK_MILLIS_TICK=1 -DMAX_GROUP_CHANNELS=8 -DMAX_CONTACTS=100
+  -I test/companion_mocks -I test/cli_mocks -I src -I $CRYPTO -I test/mocks -I lib/ed25519 -I $BASE64 -I examples/companion_radio"
+COMPANION_FLAGS=$(echo $COMPANION_FLAGS)   # one line: it goes into a sh -c string
+COMPANION_OBJ=.pio/fuzz/obj_companion
+rm -rf $COMPANION_OBJ && mkdir -p $COMPANION_OBJ
+ls examples/companion_radio/MyMesh*.cpp examples/companion_radio/DataStore.cpp src/*.cpp src/helpers/*.cpp \
+   src/helpers/meshtastic/*.cpp src/helpers/weather/*.cpp src/helpers/aircraft/*.cpp src/helpers/meters/*.cpp \
+  | grep -v -E "AutoDiscoverRTCClock|RTC_RX8130CE" \
+  | xargs -P "$(nproc)" -I{} sh -c "clang++ -fsanitize=fuzzer-no-link $COMPANION_FLAGS -c {} -o $COMPANION_OBJ/\$(echo {} | tr / _).o || exit 255"
+clang++ -fsanitize=fuzzer $COMPANION_FLAGS test/fuzz/fuzz_companion.cpp $COMPANION_OBJ/*.o .pio/fuzz/obj/*.o \
+  $CRYPTO/AES128.cpp $CRYPTO/AES256.cpp $CRYPTO/AESCommon.cpp $CRYPTO/BlockCipher.cpp $CRYPTO/Crypto.cpp $CRYPTO/Hash.cpp \
+  $CRYPTO/SHA256.cpp $CRYPTO/SHA512.cpp $CRYPTO/Ed25519.cpp $CRYPTO/Curve25519.cpp $CRYPTO/BigNumberUtil.cpp \
+  $CRYPTO/ChaChaPoly.cpp $CRYPTO/ChaCha.cpp $CRYPTO/Poly1305.cpp $CRYPTO/HKDF.cpp $CRYPTO/AuthenticatedCipher.cpp $CRYPTO/Cipher.cpp \
+  -o .pio/fuzz/fuzz_companion
+echo "built .pio/fuzz/fuzz_companion"

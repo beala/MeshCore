@@ -2034,8 +2034,10 @@ void MyMesh::handleCmdFrame(size_t len) {
     i += 4;
     memcpy(&af, &cmd_frame[i], 4);
     i += 4;
-    _prefs.rx_delay_base = ((float)rx) / 1000.0f;
-    _prefs.airtime_factor = ((float)af) / 1000.0f;
+    // the same limits as loading the prefs: an airtime factor in the millions held every send back
+    // for days, and converting it back for CMD_GET_TUNING_PARAMS overflowed
+    _prefs.rx_delay_base = constrain(((float)rx) / 1000.0f, 0, 20.0f);
+    _prefs.airtime_factor = constrain(((float)af) / 1000.0f, 0, 9.0f);
     savePrefs();
     writeOKFrame();
   } else if (cmd_frame[0] == CMD_GET_TUNING_PARAMS) {
@@ -3555,13 +3557,13 @@ void MyMesh::checkCLIRescueCmd() {
       }
       if(file){
 
-        // get file content
-        int file_size = file.available();
-        uint8_t buffer[file_size];
-        file.read(buffer, file_size);
-
-        // print hex
-        mesh::Utils::printHex(Serial, buffer, file_size);
+        // print the content as hex, a piece at a time: the file (contacts, adverts) can be bigger than
+        // the whole 4 KB loop stack, which a buffer of its size used to overrun
+        uint8_t buffer[64];
+        int n;   // nRF52's read() returns int, ESP32's size_t
+        while ((n = (int) file.read(buffer, sizeof(buffer))) > 0) {
+          mesh::Utils::printHex(Serial, buffer, n);
+        }
         Serial.print("\n");
 
         file.close();
