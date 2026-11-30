@@ -427,6 +427,33 @@ bool SerialBLEInterface::isAdvertising() const {
   return (err_code == NRF_SUCCESS);
 }
 
+// The steps the SoftDevice takes, low to high
+#if defined(NRF52840_XXAA) || defined(NRF52833_XXAA)
+static const int8_t ble_tx_steps[] = { -40, -20, -16, -12, -8, -4, 0, 2, 3, 4, 5, 6, 7, 8 };
+#else
+static const int8_t ble_tx_steps[] = { -40, -20, -16, -12, -8, -4, 0, 3, 4 };
+#endif
+
+int SerialBLEInterface::setBleTxPower(int dbm) {
+  if (dbm == BLE_TX_DEFAULT) dbm = BLE_TX_POWER;
+  int8_t p = ble_tx_steps[0];   // the highest step not above dbm (the lowest if dbm is below them all)
+  for (size_t i = 0; i < sizeof(ble_tx_steps); i++) if (ble_tx_steps[i] <= dbm) p = ble_tx_steps[i];
+  Bluefruit.setTxPower(p);   // only stored: advertising picks it up when it starts
+  if (_conn_handle != BLE_CONN_HANDLE_INVALID) {   // the open connection, now
+    BLEConnection* conn = Bluefruit.Connection(_conn_handle);
+    if (conn) conn->setTxPower(p);
+  }
+  if (Bluefruit.Advertising.isRunning()) {   // restart so the new power takes effect
+    Bluefruit.Advertising.stop();
+    Bluefruit.Advertising.start(0);
+  }
+  return p;
+}
+
+int SerialBLEInterface::getBleTxPower() const {
+  return Bluefruit.getTxPower();
+}
+
 void SerialBLEInterface::enable() {
   if (_isEnabled) return;
 

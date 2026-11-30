@@ -32,6 +32,7 @@ public:
   float direct_tx_delay_factor = 0;
   uint32_t ble_pin = 0;
   char ble_name[32] = {0};
+  int8_t ble_tx = 127;         // Bluetooth transmit power, dBm ('set ble.tx'); 127 (BLE_TX_DEFAULT): the build's default
   uint8_t  advert_loc_policy = 0;
   uint8_t  buzzer_quiet = 0;
   uint8_t  vibe_quiet = 0;
@@ -377,6 +378,7 @@ private:
       def("defs_key", (void *) _parent->default_scope_key, sizeof(_parent->default_scope_key));
       def("pin", _parent->ble_pin);
       def("ble_name", _parent->ble_name, sizeof(_parent->ble_name));
+      def("ble_tx", _parent->ble_tx);
       def("buzz_q", _parent->buzzer_quiet);
       def("vibe_q", _parent->vibe_quiet);
       def("led_off", _parent->led_off);

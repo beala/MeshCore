@@ -648,6 +648,21 @@ Radio parameters are common to all roles and handled by `CommonRadioPrefs`.
 
 ---
 
+#### Change Bluetooth transmit power
+**Usage:**
+- `get ble.tx`
+- `set ble.tx <dBm>`
+- `set ble.tx default`
+
+**Parameters:**
+- `dBm`: -40 to 8. The radio uses the nearest step at or below it: -40, -20, -16, -12, -8, -4, 0, 2, 3, 4, 5, 6, 7, 8 on the nRF52840 (the nRF52832 stops at 4, without 2).
+
+**Default:** the chip's maximum, 8 dBm on nRF52840 boards (4 on the nRF52832), except boards built with less (T1000-E, MeshTracker X1, ThinkNode M3 and M4 use 0 to save battery).
+
+**Note:** Takes effect at once, on the open connection and on advertising, and is kept across reboots. More power reaches farther and costs a little battery while the radio transmits. nRF52 radios only for now.
+
+---
+
 ### Alerts and lights
 
 #### Find a lost radio

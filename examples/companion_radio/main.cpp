@@ -230,6 +230,7 @@ void setup() {
     ble_name = the_mesh.getNodePrefs()->ble_name;
   }
   bluetooth_interface.begin(prefix, ble_name, the_mesh.getBLEPin());
+  bluetooth_interface.setBleTxPower(the_mesh.getNodePrefs()->ble_tx);   // 'set ble.tx', or the build's default
   interface_manager.addInterface(InterfaceType::Bluetooth, &bluetooth_interface);
   #if !(defined(DISPLAY_CLASS) && (defined(PIN_USER_BTN) || defined(PIN_USER_BTN_ANA)))
   // no button to open the pairing window with five presses: it's open for a while after power-on,

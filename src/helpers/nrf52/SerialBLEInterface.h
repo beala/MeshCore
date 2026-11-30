@@ -3,8 +3,14 @@
 #include "../BaseSerialInterface.h"
 #include <bluefruit.h>
 
+// Bluetooth transmit power in dBm, the default for 'set ble.tx': the chip's maximum unless a variant
+// sets less (battery trackers set 0). The nRF52840/833 go to +8, the nRF52832 to +4
 #ifndef BLE_TX_POWER
-#define BLE_TX_POWER 4
+  #if defined(NRF52840_XXAA) || defined(NRF52833_XXAA)
+    #define BLE_TX_POWER 8
+  #else
+    #define BLE_TX_POWER 4
+  #endif
 #endif
 
 class SerialBLEInterface : public BaseSerialInterface {
@@ -117,6 +123,8 @@ public:
   bool hasPendingWrite() const override;
   unsigned long lastRecvMillis() const override { return _last_rx_ms; }
   void describeLink(char* out, size_t len) const override;
+  int setBleTxPower(int dbm) override;
+  int getBleTxPower() const override;
   size_t writeFrame(const uint8_t src[], size_t len) override;
   size_t checkRecvFrame(uint8_t dest[]) override;
   size_t checkRecvSideFrame(uint8_t dest[]) override;

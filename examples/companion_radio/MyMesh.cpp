@@ -3206,6 +3206,31 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     }
     return true;
   }
+  if (strcmp(command, "get ble.tx") == 0) {
+    int p = _serial ? _serial->getBleTxPower() : BLE_TX_NONE;
+    if (p == BLE_TX_NONE) strcpy(reply, "Error: no Bluetooth power setting on this radio");
+    else sprintf(reply, "> %d dBm%s", p, _prefs.ble_tx == BLE_TX_DEFAULT ? " (default)" : "");
+    return true;
+  }
+  if (memcmp(command, "set ble.tx ", 11) == 0) {
+    const char* arg = &command[11];
+    bool def = strcmp(arg, "default") == 0;
+    char* end;
+    long dbm = def ? BLE_TX_DEFAULT : strtol(arg, &end, 10);
+    if (!def && (end == arg || *end || dbm < -40 || dbm > 8)) {
+      strcpy(reply, "Error: dBm from -40 to 8, or default");
+      return true;
+    }
+    int got = _serial ? _serial->setBleTxPower((int)dbm) : BLE_TX_NONE;
+    if (got == BLE_TX_NONE) {
+      strcpy(reply, "Error: no Bluetooth power setting on this radio");
+      return true;
+    }
+    _prefs.ble_tx = (int8_t)dbm;
+    savePrefs();
+    sprintf(reply, "> Bluetooth power is now %d dBm%s", got, def ? " (default)" : "");
+    return true;
+  }
   if (strcmp(command, "get ble.name") == 0) {
     if (_prefs.ble_name[0]) {
       sprintf(reply, "> %s", _prefs.ble_name);

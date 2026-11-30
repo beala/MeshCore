@@ -38,6 +38,14 @@ public:
   virtual void openPairingWindow(uint32_t ms) { (void)ms; }
   virtual void closePairingWindow() { }
   virtual bool isPairingWindowOpen() const { return false; }
+
+  // Bluetooth transmit power ('set ble.tx'): set takes dBm, or BLE_TX_DEFAULT for the build's default,
+  // and returns what the radio now uses (the nearest allowed step at or below); get returns it.
+  // BLE_TX_NONE where there's no way to set it
+  #define BLE_TX_NONE     (-128)
+  #define BLE_TX_DEFAULT  127
+  virtual int setBleTxPower(int dbm) { (void)dbm; return BLE_TX_NONE; }
+  virtual int getBleTxPower() const { return BLE_TX_NONE; }
 };
 
 // The fluxcore service: frames in (written to RX) and out (notified on TX), as on the UART service

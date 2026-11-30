@@ -104,6 +104,20 @@ public:
     return false;
   }
 
+  int setBleTxPower(int dbm) override {
+    int got = BLE_TX_NONE;
+    for(auto iface : _interfaces){
+      if(iface.instance && iface.type == InterfaceType::Bluetooth) got = iface.instance->setBleTxPower(dbm);
+    }
+    return got;
+  }
+  int getBleTxPower() const override {
+    for(auto iface : _interfaces){
+      if(iface.instance && iface.type == InterfaceType::Bluetooth) return iface.instance->getBleTxPower();
+    }
+    return BLE_TX_NONE;
+  }
+
   bool isBluetoothEnabled() {
     for(auto iface : _interfaces){
       if(iface.instance && iface.type == InterfaceType::Bluetooth){
