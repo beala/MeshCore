@@ -209,6 +209,9 @@ TEST(FlexFit, AimsAtTheFramesThatCarryTraffic) {
   ASSERT_TRUE(f.nextBest(frameAt(14 + 64, 0) + 1000, &at, &ph));
   EXPECT_EQ(1, ph);
   EXPECT_NEAR((double)frameAt(15 + 64, 0), (double)at, 2);
+  // three in a row: 0, 1, 2 (1/1, 3/3, untried) beat 1, 2, 3
+  ASSERT_TRUE(f.nextBest(frameAt(14 + 64, 0) - 100000, &at, &ph, 3));
+  EXPECT_EQ(0, ph);
   // a new segment starts the scores over
   f.add(5, 1, 1000);
   EXPECT_EQ(0, f.tries(1));

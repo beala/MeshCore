@@ -1092,8 +1092,10 @@ public:
     // 6-byte word caught ~50 frames in 5 minutes and an SDR saw the frames. Lock-on tries each in turn.
     static uint16_t ccCode(uint8_t i) { static const uint16_t c[5] = { 0xB068, 0x870C, 0x7B18, 0xDEA0, 0x4C7C }; return c[i % 5]; }
     uint8_t _cc_code = 0;            // index of the speed code of the code listened for
-    int8_t _cc_win_phase = -1;       // the frame (of 32) the open window aims at; -1: not an aimed window
+    int8_t _cc_win_phase = -1;       // the first frame (of 32) the open window covers; -1: not an aimed window
     bool _cc_win_hit = false;
+    // frames an aimed window covers: on 1 Dec 3 single-frame windows in a row found empty slots
+    static constexpr int CC_SPAN = 3;
 
     struct CcSaved { uint32_t magic; uint8_t cap, every, src, rfu; float flex_mhz; int32_t slow; };
     static const uint32_t CC_MAGIC = 0x434C4B31;   // "CLK1"
@@ -1198,7 +1200,7 @@ public:
         ccSave();
     }
 
-    // FLEX windows: while not locked, a 15 s listen every 10 minutes (backing off to 160 when they hear nothing); once locked, ~250 ms around one
+    // FLEX windows: while not locked, a 15 s listen every 10 minutes (backing off to 160 when they hear nothing); once locked, ~4 s around three
     // predicted frame every _cc_every minutes. Only when nothing else uses the FSK listen; the mesh comes
     // first (the listen waits for a quiet radio, a transmit ends it).
     void ccFlexWindow(uint32_t now) {
@@ -1223,8 +1225,9 @@ public:
           _cc_acq++;
           return;
         }
-        if (_cc_win_phase >= 0) {   // the last aimed window: score its frame
-          if (!_cc_win_hit) _cc_flex.score(_cc_win_phase, false);
+        if (_cc_win_phase >= 0) {   // the last aimed window heard nothing: all its frames were empty
+          if (!_cc_win_hit)
+            for (int j = 0; j < CC_SPAN; j++) _cc_flex.score((_cc_win_phase + j) % clockcal::FlexFit::PHASES, false);
           _cc_win_phase = -1;
         }
         if (now - _cc_win_at < (uint32_t)_cc_every * 60000UL) return;
@@ -1234,7 +1237,7 @@ public:
         int64_t next;
         int phase;
         // the soonest of the frames that have carried traffic most often (up to a minute ahead)
-        if (!_cc_flex.nextBest(rnow + 3 * 32000000LL, &next, &phase)) return;
+        if (!_cc_flex.nextBest(rnow + 3 * 32000000LL, &next, &phase, CC_SPAN)) return;
         _cc_win_phase = (int8_t)phase;
         _cc_win_hit = false;
         uint32_t in_ms = (uint32_t)((next - rnow) / 32000);   // radio ticks to ms (ppm don't matter here)
@@ -1244,7 +1247,7 @@ public:
       }
       if ((int32_t)(now - _cc_win_due) < 0) return;
       _cc_win_due = 0;
-      ccOpen(250);
+      ccOpen((CC_SPAN - 1) * 1875 + 250);
     }
 
     void ccOpen(uint32_t ms) {
@@ -1282,7 +1285,11 @@ public:
       int64_t t = _cc_fly.unwrap(free) - (int64_t)since;
       if (_cc_flex.add(t, _cc_fly.segment(), millis())) {
         _cc_catches++;
-        _cc_flex.score(_cc_flex.phaseOf(t), true);
+        int ph = _cc_flex.phaseOf(t);
+        if (_cc_win_phase >= 0 && !_cc_win_hit)   // the window's frames before this one were empty
+          for (int j = _cc_win_phase; j % clockcal::FlexFit::PHASES != ph && j < _cc_win_phase + CC_SPAN; j++)
+            _cc_flex.score(j % clockcal::FlexFit::PHASES, false);
+        _cc_flex.score(ph, true);
         _cc_win_hit = true;
         _cc_listen = false;   // one catch per window is all it needs
       } else {

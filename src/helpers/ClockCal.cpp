@@ -217,16 +217,21 @@ void FlexFit::score(int phase, bool hit) {
   if (hit) _hits[phase]++;
 }
 
-bool FlexFit::nextBest(int64_t radio_t, int64_t* out, int* phase) const {
+bool FlexFit::nextBest(int64_t radio_t, int64_t* out, int* phase, int span) const {
   int64_t first;
   if (!next(radio_t, &first)) return false;
   double p = period();
   int p0 = phaseOf(first);
   int best = 0;
   double best_s = -1;
+  if (span < 1) span = 1;
   for (int i = 0; i < PHASES; i++) {   // the earliest of the best: ties go to the sooner frame
-    int ph = (p0 + i) % PHASES;
-    double s = (_hits[ph] + 1.0) / (_tries[ph] + 2.0);
+    double none = 1.0;                 // chance none of the span's frames is sent
+    for (int j = 0; j < span; j++) {
+      int ph = (p0 + i + j) % PHASES;
+      none *= 1.0 - (_hits[ph] + 1.0) / (_tries[ph] + 2.0);
+    }
+    double s = 1.0 - none;
     if (s > best_s + 1e-9) { best_s = s; best = i; }
   }
   *out = first + (int64_t)llround(best * p);

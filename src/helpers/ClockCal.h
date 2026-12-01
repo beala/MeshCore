@@ -102,8 +102,9 @@ public:
   static constexpr int PHASES = 32;
   int phaseOf(int64_t radio_t) const;
   void score(int phase, bool hit);
-  // the first frame after radio_t with the best score ((hits + 1) / (tries + 2): untried frames get a turn)
-  bool nextBest(int64_t radio_t, int64_t* at, int* phase) const;
+  // the first of `span` frames in a row after radio_t most likely to hold at least one frame (each frame's
+  // chance (hits + 1) / (tries + 2): untried frames get a turn; ties go to the sooner)
+  bool nextBest(int64_t radio_t, int64_t* at, int* phase, int span = 1) const;
   uint8_t hits(int phase) const { return _hits[phase]; }
   uint8_t tries(int phase) const { return _tries[phase]; }
 private:

@@ -45,12 +45,12 @@ The radio can listen to one thing at a time, so a FLEX listen is time the mesh i
   listen hears one of FLEX's five kinds of frame; one that hears nothing tries the next kind a minute later.
   After all five, the wait is 10 minutes, doubling after each round that hears nothing, up to 160 minutes,
   so a channel that has gone quiet costs little.
-- After that the frames' times are known, so a listen is about 250 ms around one predicted frame, every
-  20 minutes (`set clk.flex.every`): 0.02% of the time.
+- After that the frames' times are known, so a listen is about 4 s around three predicted frames in a
+  row, every 20 minutes (`set clk.flex.every`): 0.3% of the time.
 - Not every slot carries a frame, and a channel sends some frames of each minute far more often than
   others (on the first night frames 14 to 16 of each 32 were sent in 60-70% of minutes, the rest in about
-  11%). Each window aims at one frame of the 32; hits and misses are kept per frame, and the next window
-  goes to the soonest frame with the best record (`get clk.flex.frames`).
+  11%). Hits and misses are kept for each frame of the 32, and the next window goes to the soonest three
+  frames in a row most likely to hold one (`get clk.flex.frames`).
 - A listen waits for a quiet radio (no packet coming in, none just heard or sent), and a transmit ends it.
 - Only when nothing else is using the radio's FSK listen (weather sensors and the like come first).
 
