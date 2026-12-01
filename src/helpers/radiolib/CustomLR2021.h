@@ -580,4 +580,22 @@ private:
       }
       return state;
     }
+
+#if defined(CLOCK_CAL) || defined(CLOCK_CAL_TEST)
+    // Clock correction (helpers/ClockCal.h): the chip counts 32 MHz crystal ticks from a radio event to
+    // the NSS falling edge of the GetTimestampValue request (datasheet 7.3.6, 7.3.7). Index 0..2; source
+    // 0 none (counts from when it was set, through TX, RX and retunes), 1 TX done, 2 RX done, 3 FSK sync,
+    // 4 LoRa header. The count wraps after 134 s. RadioLib has both commands but keeps them private.
+    int16_t setTimestampSrc(uint8_t index, uint8_t source) {
+      uint8_t b = (uint8_t)(((index & 0x03) << 4) | (source & 0x0F));
+      return SPIcommand(RADIOLIB_LR2021_CMD_SET_TIMESTAMP_SOURCE, true, &b, 1);
+    }
+    int16_t readTimestamp(uint8_t index, uint32_t* ticks) {
+      uint8_t req = index & 0x03;
+      uint8_t b[4] = { 0 };
+      int16_t state = SPIcommand(RADIOLIB_LR2021_CMD_GET_TIMESTAMP_VALUE, false, b, sizeof(b), &req, 1);
+      *ticks = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+      return state;
+    }
+#endif
 };

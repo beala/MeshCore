@@ -126,6 +126,17 @@ public:
    */
   virtual void tick() { /* no op */}
 
+  /**
+   * Rate trim (clock correction, helpers/ClockCal.h): the clock gains ppb parts per billion of the time
+   * that passes (negative: loses). Only clocks that count time themselves take it.
+   */
+  virtual void setRateTrim(int32_t ppb) { (void)ppb; }
+  virtual bool takesRateTrim() const { return false; }
+  /**
+   * \returns  picoseconds the trim has added since start (reports)
+   */
+  virtual int64_t getTrimPs() const { return 0; }
+
   uint32_t getCurrentTimeUnique() {
     uint32_t t = getCurrentTime();
     if (t <= last_unique) {

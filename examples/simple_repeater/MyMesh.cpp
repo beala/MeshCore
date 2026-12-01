@@ -1494,6 +1494,15 @@ void MyMesh::handleWifiScan(uint32_t sender_timestamp, const char* args, char* r
 #endif
 
 void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply) {
+  // clock correction commands live with the radio that measures the clock (helpers/ClockCal.h)
+  if ((strncmp(command, "get clk.", 8) == 0 || strncmp(command, "set clk.", 8) == 0) &&
+      _radio->handleCommand(command, sender_timestamp, reply)) {
+    return;
+  }
+#ifdef CLOCK_CAL_TEST
+  // bench: GPS pulses for checking the clock (helpers/radiolib/CustomLR2021Wrapper.h)
+  if (sender_timestamp == 0 && strncmp(command, "get pps", 7) == 0 && _radio->handleCommand(command, sender_timestamp, reply)) return;
+#endif
   if (region_load_active) {
     if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation
       region_map = temp_map;  // copy over the temp instance as new current map

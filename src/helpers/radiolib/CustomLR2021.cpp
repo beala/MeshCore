@@ -198,6 +198,8 @@ int16_t CustomLR2021::resetRxStats() {
 
 static uint8_t gfskRxBwCode(float khz) {
   static const struct { float khz; uint8_t code; } table[] = {
+    { 14.9f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_14_9 }, { 19.2f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_19_2 },
+    { 21.3f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_23_1 }, { 29.8f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_29_8 },
     { 38.5f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_38_5 }, { 59.5f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_59_5 },
     { 76.9f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_76_9 }, { 92.6f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_92_6 },
     { 119.0f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_119_0 }, { 153.8f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_153_8 },

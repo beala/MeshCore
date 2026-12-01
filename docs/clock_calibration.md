@@ -1,0 +1,84 @@
+# Keeping the clock right from radio references (LR2021)
+
+A node's clock runs on a 32.768 kHz tuning-fork crystal in the nRF52. It's off by tens of ppm and moves
+with temperature: a board in an attic ran 13 to 16 ppm slow and slowed by another 0.8 ppm as the attic
+cooled overnight. That's over a second a day, and much more outdoors.
+
+The LR2021's own crystal is temperature compensated and far steadier (within 0.015 ppm all night on
+the bench). The radio can also compare it against other radios. So the clock is corrected in two parts:
+
+```
+clock error = (nRF clock vs the radio crystal)  +  (radio crystal vs a reference)
+               measured all the time               0, the mesh median, or FLEX pager frames
+```
+
+Only the clock is trimmed. The radio's carrier is never moved, so nodes can't pull each other along.
+
+Built with `-D CLOCK_CAL` (LR2021 boards on nRF52); off otherwise. The code is in `src/helpers/ClockCal.*`
+and `CustomLR2021Wrapper.h`.
+
+## The three levels
+
+1. **Radio crystal** (`radio`). Every 30 s the node reads the radio's 32 MHz count right at a clock tick
+   and fits the two over the last 10 minutes. Nothing is sent or received for it. On the bench this left
+   about 0.1 ppm (0.009 s a day): the radio crystal's own factory offset.
+2. **Mesh median** (`mesh`). Every packet's frequency error (their carrier minus ours) goes into a small
+   table, one row per radio with an ID of 2 bytes or more. The median across radios heard in the last
+   hour (at least 5, each with 4+ packets) says how far our crystal is from the mesh's middle. Overnight
+   this left about 0.16 ppm (0.014 s a day): the mesh median itself sat that far from GPS. It caps the
+   worst case: a node whose radio crystal is 1 ppm off ends up within 0.2.
+3. **FLEX pager frames** (`flex`, US). Paging networks send a frame every 1.875 s on GPS time. A short
+   listen on the pager channel times one frame's sync word on the radio's count; frames caught an hour
+   or more apart give the radio crystal against GPS. Overnight this left under 0.01 ppm, and one catch an
+   hour is enough.
+
+The node uses the best one it has: FLEX if it's on and has caught frames over the last hour or more, else
+the mesh median, else the radio crystal alone. The offset from level 2 or 3 changes slowly (a 1 hour time
+constant), so one bad estimate can't jump the clock. It's saved to flash every few hours, so a reboot
+starts with it.
+
+## FLEX and the mesh
+
+The radio can listen to one thing at a time, so a FLEX listen is time the mesh isn't heard. It's kept small:
+
+- Until the first frame is caught: a 4 s listen every 10 minutes.
+- After that the frames' times are known, so a listen is about 250 ms around one predicted frame, every
+  20 minutes (`set clk.flex.every`): 0.02% of the time.
+- A listen waits for a quiet radio (no packet coming in, none just heard or sent), and a transmit ends it.
+- Only when nothing else is using the radio's FSK listen (weather sensors and the like come first).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `get clk.cal` | the clock's error and trim, the level in use, and each level's estimate |
+| `set clk.cal off\|radio\|mesh\|flex` | the highest level allowed (default `mesh`); `off` stops trimming |
+| `set clk.flex <MHz>` / `set clk.flex off` | the FLEX channel to listen to (e.g. `929.9375`) |
+| `set clk.flex.every <min>` | minutes between FLEX windows once locked (default 20) |
+| `get clk.flex` | windows, catches, refusals, signal |
+| `get clk.cal.t` | for checking: clock tick count, ms since boot, the trim's total in µs |
+
+Example:
+
+```
+> flex: clock -15.628 ppm (trim +15.628), using mesh | vs radio -15.573 (13 pairs 0 breaks) | offset -0.055 | mesh -0.019 (7) | flex -+0.000
+```
+
+## Limits
+
+- It corrects the clock's rate, not its time. A node that reboots still needs its time from somewhere.
+- Level 1 needs a temperature-compensated radio crystal. The NiceRF LR2021 modules measured have one.
+- Boards with an RTC chip tell the time from that chip, which isn't trimmed.
+- The mesh median is only as good as the mesh's middle radio. On the first night it was 0.13 to 0.16 ppm
+  fast.
+- FLEX is a US paging system. The channel has to be set by hand for now.
+
+## How it was measured
+
+On 30 Nov – 1 Dec 2026 two LR2021 boards in an attic logged their clocks against GPS pulses overnight.
+One also listened to a FLEX channel. Each level was compared with GPS in 1-hour windows; the
+replays and data are kept with the results.
+
+The radio count used is timestamp index 0 with no event source (datasheet 7.3.6). It keeps counting
+through transmits, receives and FSK listens (no breaks in 200 readings with a transmit every 30 s), but
+only while another index has a source. Index 1 is set to TX done for that.
