@@ -250,7 +250,7 @@ int16_t CustomLR2021::fskStart(float fMHz, float kbps, float devKHz, float rxbwK
   // setGfskModulationParams() retunes to its cached (mesh) frequency
   if (state == RADIOLIB_ERR_NONE) state = setRfFrequency((uint32_t)(fMHz * 1000000.0f + 0.5f));
   if (state == RADIOLIB_ERR_NONE) {
-    state = setGfskPacketParams(32, preDetBits ? preDetBits : (noPreamble ? 0 : 16), false, false, RADIOLIB_LR2021_GFSK_OOK_ADDR_FILT_DISABLED,
+    state = setGfskPacketParams(32, preDetBits ? preDetBits : (noPreamble ? 0 : 16), fsk_long_preamble, false, RADIOLIB_LR2021_GFSK_OOK_ADDR_FILT_DISABLED,
                                 RADIOLIB_LR2021_GFSK_OOK_PACKET_FORMAT_FIXED, pktLen, RADIOLIB_LR2021_GFSK_OOK_CRC_OFF, 0);
   }
   if (state == RADIOLIB_ERR_NONE) {

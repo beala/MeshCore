@@ -27,10 +27,10 @@ and `CustomLR2021Wrapper.h`.
    hour (at least 5, each with 4+ packets) says how far our crystal is from the mesh's middle. Overnight
    this left about 0.16 ppm (0.014 s a day): the mesh median itself sat that far from GPS. It caps the
    worst case: a node whose radio crystal is 1 ppm off ends up within 0.2.
-3. **FLEX pager frames** (`flex`, US). Paging networks send a frame every 1.875 s on GPS time. A short
-   listen on the pager channel times one frame's sync word on the radio's count; frames caught an hour
-   or more apart give the radio crystal against GPS. Overnight this left under 0.01 ppm, and one catch an
-   hour is enough.
+3. **FLEX pager frames** (`flex`, US). Paging networks send frames on a 1.875 s grid locked to GPS. A
+   short listen on the pager channel times one frame's sync word on the radio's count; frames caught an
+   hour or more apart give the radio crystal against GPS. Replaying the first night's catches suggested
+   under 0.01 ppm; the firmware's own windows haven't been measured against GPS for long yet.
 
 The node uses the best one it has: FLEX if it's on and has caught frames over the last hour or more, else
 the mesh median, else the radio crystal alone. The offset from level 2 or 3 changes slowly (a 1 hour time
@@ -41,10 +41,16 @@ starts with it.
 
 The radio can listen to one thing at a time, so a FLEX listen is time the mesh isn't heard. It's kept small:
 
-- Until the first frame is caught: a 15 s listen every 10 minutes. Each one that hears nothing doubles the
-  wait, up to 160 minutes, so a channel that has gone quiet costs little.
+- Until the first frame is caught: a 15 s listen. The sync word includes the frame's speed code, so a
+  listen hears one of FLEX's five kinds of frame; one that hears nothing tries the next kind a minute later.
+  After all five, the wait is 10 minutes, doubling after each round that hears nothing, up to 160 minutes,
+  so a channel that has gone quiet costs little.
 - After that the frames' times are known, so a listen is about 250 ms around one predicted frame, every
   20 minutes (`set clk.flex.every`): 0.02% of the time.
+- Not every slot carries a frame, and a channel sends some frames of each minute far more often than
+  others (on the first night frames 14 to 16 of each 32 were sent in 60-70% of minutes, the rest in about
+  11%). Each window aims at one frame of the 32; hits and misses are kept per frame, and the next window
+  goes to the soonest frame with the best record (`get clk.flex.frames`).
 - A listen waits for a quiet radio (no packet coming in, none just heard or sent), and a transmit ends it.
 - Only when nothing else is using the radio's FSK listen (weather sensors and the like come first).
 
@@ -56,7 +62,8 @@ The radio can listen to one thing at a time, so a FLEX listen is time the mesh i
 | `set clk.cal off\|radio\|mesh\|flex` | the highest level allowed (default `mesh`); `off` stops trimming |
 | `set clk.flex <MHz>` / `set clk.flex off` | the FLEX channel to listen to (e.g. `929.9375`) |
 | `set clk.flex.every <min>` | minutes between FLEX windows once locked (default 20) |
-| `get clk.flex` | windows, catches, refusals, signal |
+| `get clk.flex` | the speed code listened for, windows, catches, refusals, signal |
+| `get clk.flex.frames` | bench: hits/tries for each frame of 32 the windows have aimed at |
 | `get clk.flex.dbg`, `get clk.cal.break` | bench: the listens behind the windows; the last flywheel break |
 | `set clk.flex.listen <s>` | bench: one FLEX listen now |
 | `get clk.cal.t` | for checking: clock tick count, ms since boot, the trim's total in µs |
@@ -79,6 +86,14 @@ in the window / breaks); the slow offset applied; the mesh median and how many r
 - The mesh median is only as good as the mesh's middle radio. On the first night it was 0.13 to 0.16 ppm
   fast.
 - FLEX is a US paging system. The channel has to be set by hand for now.
+
+## The FLEX sync word
+
+The sync word listened for is the inverted speed code followed by the inverted `A6C6AAAA` (6 bytes, e.g.
+`4F97 5939 5555` for code B068). The 4 bytes `5939 5555` alone caught nothing on 1 Dec (0 in six 5-minute
+listens, with and without preamble detection) while the 6-byte word caught 21 to 60 frames in each, and an
+SDR recording during a 4-byte listen showed the frames on the air. Why isn't known; the 6-byte word starts
+right where the preamble ends, the 4-byte one 16 bits later.
 
 ## How it was measured
 

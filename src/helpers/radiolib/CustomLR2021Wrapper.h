@@ -589,7 +589,7 @@ public:
       }
       return true;
     }
-    // FLEX pager test: 'set flex <MHz> <sync hex> <minutes> [rxbw kHz]' listens at 1600 bit/s, +/-4.8 kHz,
+    // FLEX pager test: 'set flex <MHz> <sync hex> <minutes> [rxbw kHz] [np|lp]' (np: no preamble detection, lp: long preamble mode) listens at 1600 bit/s, +/-4.8 kHz,
     // 8 bytes after the sync word; 'set flex off'; 'get flex.log [since]': '> total;seq rtc ts_sync
     // ts_free rssi hex'; 'get flex.stat'
     if (strncmp(command, "set flex ", 9) == 0) {
@@ -612,6 +612,10 @@ public:
       }
       uint32_t mins = strtoul(e, &e, 10);
       float bw = strtod(e, &e);
+      while (*e == ' ') e++;
+      cfg.no_preamble = strncmp(e, "np", 2) == 0;   // 'np': no preamble detection, the sync word alone
+      bool lp = strncmp(e, "lp", 2) == 0;          // 'lp': long preamble mode, preamble then sync detection
+      ((CustomLR2021 *)_radio)->fsk_long_preamble = lp;
       if (cfg.freq < 150 || sl == 0 || mins == 0) { strcpy(reply, "Error: set flex <MHz> <sync hex> <minutes> [rxbw]"); return true; }
       cfg.modem = MODEM_GFSK;
       cfg.kbps = 1.6f;
@@ -622,7 +626,7 @@ public:
       if (!_clk_init) clkInit();
       _flex_on = true;
       bool ok = startFskListen(cfg, mins * 60000UL);
-      sprintf(reply, ok ? "OK, %d sync bytes, rxbw %.1f" : "Error: listen refused", sl, cfg.rxbw_khz);
+      sprintf(reply, ok ? "OK, %d sync bytes, rxbw %.1f%s" : "Error: listen refused", sl, cfg.rxbw_khz, cfg.no_preamble ? ", no preamble" : lp ? ", long preamble" : "");
       return true;
     }
     // GPS pulses: 'get pps [since]' -> '> total;seq rtc;...' (starts capturing on first use)
@@ -1083,6 +1087,13 @@ public:
     uint32_t _cc_irqs = 0, _cc_read_err = 0, _cc_acq_catches = 0;
     uint8_t _cc_acq_miss = 0;
     int16_t _cc_last_err = 0;
+    // FLEX speed codes (ccCode, as decoded; on air each is sent inverted, ahead of the inverted A6C6AAAA). The sync
+    // word must include it: with A6C6AAAA alone (4 bytes) the chip caught nothing on 1 Dec while the
+    // 6-byte word caught ~50 frames in 5 minutes and an SDR saw the frames. Lock-on tries each in turn.
+    static uint16_t ccCode(uint8_t i) { static const uint16_t c[5] = { 0xB068, 0x870C, 0x7B18, 0xDEA0, 0x4C7C }; return c[i % 5]; }
+    uint8_t _cc_code = 0;            // index of the speed code of the code listened for
+    int8_t _cc_win_phase = -1;       // the frame (of 32) the open window aims at; -1: not an aimed window
+    bool _cc_win_hit = false;
 
     struct CcSaved { uint32_t magic; uint8_t cap, every, src, rfu; float flex_mhz; int32_t slow; };
     static const uint32_t CC_MAGIC = 0x434C4B31;   // "CLK1"
@@ -1200,19 +1211,32 @@ public:
           // 10 minutes between tries, doubling after each one that heard nothing (to 160): a channel that
           // has gone quiet costs little
           if (_cc_catches != _cc_acq_catches) { _cc_acq_catches = _cc_catches; _cc_acq_miss = 0; }
-          uint32_t wait = 600000UL << (_cc_acq_miss < 4 ? _cc_acq_miss : 4);
+          // a miss tries the next speed code a minute later; once all have missed, the wait doubles
+          bool cycling = _cc_win_at && _cc_catches == _cc_acq_catches && _cc_code != 0;
+          uint32_t wait = cycling ? 60000UL : 600000UL << (_cc_acq_miss < 4 ? _cc_acq_miss : 4);
           if (_cc_win_at && now - _cc_win_at < wait) return;
-          if (_cc_win_at) _cc_acq_miss++;
+          if (_cc_win_at && _cc_catches == _cc_acq_catches) {   // the last lock-on heard nothing
+            _cc_code = (_cc_code + 1) % 5;
+            if (_cc_code == 0) _cc_acq_miss++;
+          }
           ccOpen(15000);   // ~8 frames: one is heard nearly always where frames come in at all
           _cc_acq++;
           return;
+        }
+        if (_cc_win_phase >= 0) {   // the last aimed window: score its frame
+          if (!_cc_win_hit) _cc_flex.score(_cc_win_phase, false);
+          _cc_win_phase = -1;
         }
         if (now - _cc_win_at < (uint32_t)_cc_every * 60000UL) return;
         uint32_t ts;
         ccSample(0, &ts);
         int64_t rnow = _cc_fly.unwrap(ts);
         int64_t next;
-        if (!_cc_flex.next(rnow + 3 * 32000000LL, &next)) return;
+        int phase;
+        // the soonest of the frames that have carried traffic most often (up to a minute ahead)
+        if (!_cc_flex.nextBest(rnow + 3 * 32000000LL, &next, &phase)) return;
+        _cc_win_phase = (int8_t)phase;
+        _cc_win_hit = false;
         uint32_t in_ms = (uint32_t)((next - rnow) / 32000);   // radio ticks to ms (ppm don't matter here)
         _cc_win_due = millis() + in_ms - 100;                 // open 100 ms before the sync is due
         if (_cc_win_due == 0) _cc_win_due = 1;
@@ -1231,11 +1255,12 @@ public:
       cfg.kbps = 1.6f;
       cfg.dev_khz = 4.8f;
       cfg.rxbw_khz = 19.2f;
-      // the end of every FLEX frame's first sync (1600 bit/s 2FSK whatever the frame's speed): A6C6AAAA,
-      // high tone = 1 on air is the inverse; then the inverted speed code, 16 more bits, the frame info word
-      static const uint8_t SYNC[4] = { 0x59, 0x39, 0x55, 0x55 };
-      memcpy(cfg.sync, SYNC, 4);
-      cfg.sync_len = 4;
+      // every FLEX frame's first sync (1600 bit/s 2FSK whatever the frame's speed): the speed code then
+      // A6C6AAAA, sent inverted (high tone = 1 on air is the inverse); after it the code and A6C6 again
+      uint16_t code = (uint16_t)~ccCode(_cc_code);
+      uint8_t sync[6] = { (uint8_t)(code >> 8), (uint8_t)code, 0x59, 0x39, 0x55, 0x55 };
+      memcpy(cfg.sync, sync, 6);
+      cfg.sync_len = 6;
       cfg.pkt_len = 8;
       if (!startFskListen(cfg, ms)) return;
       _cc_listen = true;
@@ -1253,23 +1278,21 @@ public:
       int16_t rs = r->fskRead(d, sizeof(d), rssi);
       if (rs != RADIOLIB_ERR_NONE) { _cc_read_err++; _cc_last_err = rs; return; }
       _cc_last_rssi = (int8_t)*rssi;
-      if (!ccFrameLooksRight(d)) { _cc_rejects++; return; }
+      if (!ccFrameLooksRight(d, ccCode(_cc_code))) { _cc_rejects++; return; }
       int64_t t = _cc_fly.unwrap(free) - (int64_t)since;
       if (_cc_flex.add(t, _cc_fly.segment(), millis())) {
         _cc_catches++;
+        _cc_flex.score(_cc_flex.phaseOf(t), true);
+        _cc_win_hit = true;
         _cc_listen = false;   // one catch per window is all it needs
       } else {
         _cc_rejects++;
       }
     }
 
-    // the bytes after the sync: the speed code's inverse (on air: the code as written) and the fixed A6C6
-    static bool ccFrameLooksRight(const uint8_t* d) {
-      static const uint16_t CODES[] = { 0x870C, 0xB068, 0x7B18, 0xDEA0, 0x4C7C };
-      uint16_t c = (uint16_t)(d[0] << 8 | d[1]);
-      bool code = false;
-      for (uint16_t k : CODES) if (c == k) code = true;
-      return code;
+    // the bytes after the sync: the speed code again (on air inverted back: as written)
+    static bool ccFrameLooksRight(const uint8_t* d, uint16_t code) {
+      return (uint16_t)(d[0] << 8 | d[1]) == code;
     }
 
     bool ccCommand(const char* command, char* reply) {
@@ -1301,10 +1324,16 @@ public:
       }
       if (strcmp(command, "get clk.flex") == 0) {
         if (_cc_flex_mhz <= 0) { strcpy(reply, "> off"); return true; }
-        snprintf(reply, REPLY_MAX, "> %.4f MHz /%u min: %lu windows (%lu acq), %lu catches (%d kept), %lu refused, rssi %d, last %lus ago",
-                 _cc_flex_mhz, _cc_every, (unsigned long)_cc_windows, (unsigned long)_cc_acq, (unsigned long)_cc_catches,
+        snprintf(reply, REPLY_MAX, "> %.4f MHz %04X /%u min: %lu windows (%lu acq), %lu catches (%d kept), %lu refused, rssi %d, last %lus ago",
+                 _cc_flex_mhz, ccCode(_cc_code), _cc_every, (unsigned long)_cc_windows, (unsigned long)_cc_acq, (unsigned long)_cc_catches,
                  _cc_flex.count(), (unsigned long)_cc_rejects, _cc_last_rssi,
                  (unsigned long)(_cc_flex.count() ? (millis() - _cc_flex.lastMillis()) / 1000 : 0));
+        return true;
+      }
+      if (strcmp(command, "get clk.flex.frames") == 0) {   // each frame of 32: hits/tries
+        int n = sprintf(reply, ">");
+        for (int i = 0; i < clockcal::FlexFit::PHASES && n < REPLY_MAX - 8; i++)
+          if (_cc_flex.tries(i)) n += sprintf(&reply[n], " %d:%u/%u", i, _cc_flex.hits(i), _cc_flex.tries(i));
         return true;
       }
       if (strcmp(command, "get clk.flex.dbg") == 0) {   // the FSK listens behind the windows
@@ -1345,6 +1374,8 @@ public:
           _cc_flex_mhz = f;
           _cc_flex.clear();
           _cc_win_at = 0;
+          _cc_code = 0;
+          _cc_win_phase = -1;
         }
         ccSave();
         strcpy(reply, "OK");

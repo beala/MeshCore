@@ -347,6 +347,7 @@ private:
     int16_t fskStart(float freqMHz, float kbps, float devKHz, float rxbwKHz,
                      const uint8_t* sync, uint8_t syncLen, uint16_t pktLen, uint8_t syncBits = 0, bool noPreamble = false,
                      uint8_t preDetBits = 0);
+    bool fsk_long_preamble = false;   // bench: long_preamble_mode for the next fskStart (datasheet table 11-5)
     // receiver counts over all FSK listens (GetGfskRxStats, read as each listen ends)
     struct FskStats { uint32_t packets, len_err, preambles, sync_ok, sync_fail; };
     FskStats fskStats() const {

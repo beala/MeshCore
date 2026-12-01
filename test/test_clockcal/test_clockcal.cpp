@@ -196,6 +196,24 @@ TEST(FlexFit, ExpiresOldCatches) {
   EXPECT_EQ(3, f.count());
 }
 
+TEST(FlexFit, AimsAtTheFramesThatCarryTraffic) {
+  FlexFit f;
+  f.add(frameAt(14, 0), 0, 0);   // frame 14 of the minute is frame 0 of the phases
+  EXPECT_EQ(0, f.phaseOf(frameAt(14, 0)));
+  EXPECT_EQ(2, f.phaseOf(frameAt(16 + 32 * 5, 0)));
+  f.score(0, true);
+  for (int i = 0; i < 3; i++) { f.score(1, true); f.score(5, false); }
+  int64_t at = 0;
+  int ph = -1;
+  // from just after frame 14 + 64: frame 1 (3/3) beats the untried ones (1/2) and frame 0 (1/1)
+  ASSERT_TRUE(f.nextBest(frameAt(14 + 64, 0) + 1000, &at, &ph));
+  EXPECT_EQ(1, ph);
+  EXPECT_NEAR((double)frameAt(15 + 64, 0), (double)at, 2);
+  // a new segment starts the scores over
+  f.add(5, 1, 1000);
+  EXPECT_EQ(0, f.tries(1));
+}
+
 TEST(SlowOffset, StartsAtTheFirstValueThenSlews) {
   SlowOffset s;
   s.update(160, SRC_MESH);

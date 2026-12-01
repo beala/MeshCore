@@ -11,6 +11,7 @@
 // moved, so nodes can't pull each other along.
 // Signs: ppb, + = runs fast.
 #include <stdint.h>
+#include <string.h>
 
 namespace clockcal {
 
@@ -81,7 +82,7 @@ public:
   static constexpr int CATCHES = 16;
   static constexpr double PERIOD = 1.875 * 32e6;   // radio ticks per frame, nominal
   FlexFit() { clear(); }
-  void clear() { _n = 0; _head = 0; _seg = 0; _refused = 0; }
+  void clear() { _n = 0; _head = 0; _seg = 0; _refused = 0; _ref = 0; memset(_hits, 0, sizeof(_hits)); memset(_tries, 0, sizeof(_tries)); }
   // a catch on flywheel segment seg; returns false if it doesn't sit on the frame grid (|off| > tol ticks)
   // of the catches before it (then it is not kept). A new segment starts over.
   bool add(int64_t radio_t, uint32_t seg, uint32_t now_ms, int32_t tol = 64000);
@@ -95,9 +96,21 @@ public:
   uint32_t segment() const { return _seg; }
   int64_t lastCatch() const;
   uint32_t lastMillis() const;
+  // Which frames carry traffic: a channel sends some frames of each minute far more often than others
+  // (overnight 30 Nov: frames 14-16 of each 32 in 60-70% of minutes, the rest in ~11%). Each frame of
+  // the 32 is scored by the windows aimed at it; a catch counts as a hit for its frame.
+  static constexpr int PHASES = 32;
+  int phaseOf(int64_t radio_t) const;
+  void score(int phase, bool hit);
+  // the first frame after radio_t with the best score ((hits + 1) / (tries + 2): untried frames get a turn)
+  bool nextBest(int64_t radio_t, int64_t* at, int* phase) const;
+  uint8_t hits(int phase) const { return _hits[phase]; }
+  uint8_t tries(int phase) const { return _tries[phase]; }
 private:
   struct Catch { int64_t t; uint32_t ms; };
   Catch _c[CATCHES];
+  int64_t _ref = 0;   // frame 0 of the phases: the first catch since the catches last started over
+  uint8_t _hits[PHASES], _tries[PHASES];
   uint8_t _n, _head, _refused;
   uint32_t _seg;
   double period() const;

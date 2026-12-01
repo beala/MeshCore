@@ -1501,7 +1501,9 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
   }
 #ifdef CLOCK_CAL_TEST
   // bench: GPS pulses for checking the clock (helpers/radiolib/CustomLR2021Wrapper.h)
-  if (sender_timestamp == 0 && strncmp(command, "get pps", 7) == 0 && _radio->handleCommand(command, sender_timestamp, reply)) return;
+  if (sender_timestamp == 0 && (strncmp(command, "get pps", 7) == 0 || strncmp(command, "set flex ", 9) == 0 ||
+                                strncmp(command, "get flex.", 9) == 0 || strcmp(command, "get radio.fsk.rx") == 0) &&
+      _radio->handleCommand(command, sender_timestamp, reply)) return;
 #endif
   if (region_load_active) {
     if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation

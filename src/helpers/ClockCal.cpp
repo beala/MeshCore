@@ -157,6 +157,11 @@ bool FlexFit::add(int64_t radio_t, uint32_t seg, uint32_t now_ms, int32_t tol) {
     }
   }
   _refused = 0;
+  if (_n == 0) {   // starting over: a new frame 0, and the old scores no longer line up
+    _ref = radio_t;
+    memset(_hits, 0, sizeof(_hits));
+    memset(_tries, 0, sizeof(_tries));
+  }
   _c[_head] = { radio_t, now_ms };
   _head = (_head + 1) % CATCHES;
   if (_n < CATCHES) _n++;
@@ -193,6 +198,39 @@ bool FlexFit::next(int64_t radio_t, int64_t* out) const {
   double k = ceil((double)(radio_t - last.t) / p);
   if (k < 1) k = 1;
   *out = last.t + (int64_t)llround(k * p);
+  return true;
+}
+
+int FlexFit::phaseOf(int64_t radio_t) const {
+  long long k = llround((double)(radio_t - _ref) / period());
+  int ph = (int)(k % PHASES);
+  return ph < 0 ? ph + PHASES : ph;
+}
+
+void FlexFit::score(int phase, bool hit) {
+  if (phase < 0 || phase >= PHASES) return;
+  if (_tries[phase] == 255) {   // keep the ratio, make room
+    _tries[phase] /= 2;
+    _hits[phase] /= 2;
+  }
+  _tries[phase]++;
+  if (hit) _hits[phase]++;
+}
+
+bool FlexFit::nextBest(int64_t radio_t, int64_t* out, int* phase) const {
+  int64_t first;
+  if (!next(radio_t, &first)) return false;
+  double p = period();
+  int p0 = phaseOf(first);
+  int best = 0;
+  double best_s = -1;
+  for (int i = 0; i < PHASES; i++) {   // the earliest of the best: ties go to the sooner frame
+    int ph = (p0 + i) % PHASES;
+    double s = (_hits[ph] + 1.0) / (_tries[ph] + 2.0);
+    if (s > best_s + 1e-9) { best_s = s; best = i; }
+  }
+  *out = first + (int64_t)llround(best * p);
+  *phase = (p0 + best) % PHASES;
   return true;
 }
 
