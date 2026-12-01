@@ -41,7 +41,8 @@ starts with it.
 
 The radio can listen to one thing at a time, so a FLEX listen is time the mesh isn't heard. It's kept small:
 
-- Until the first frame is caught: a 4 s listen every 10 minutes.
+- Until the first frame is caught: a 15 s listen every 10 minutes. Each one that hears nothing doubles the
+  wait, up to 160 minutes, so a channel that has gone quiet costs little.
 - After that the frames' times are known, so a listen is about 250 ms around one predicted frame, every
   20 minutes (`set clk.flex.every`): 0.02% of the time.
 - A listen waits for a quiet radio (no packet coming in, none just heard or sent), and a transmit ends it.
@@ -56,13 +57,19 @@ The radio can listen to one thing at a time, so a FLEX listen is time the mesh i
 | `set clk.flex <MHz>` / `set clk.flex off` | the FLEX channel to listen to (e.g. `929.9375`) |
 | `set clk.flex.every <min>` | minutes between FLEX windows once locked (default 20) |
 | `get clk.flex` | windows, catches, refusals, signal |
+| `get clk.flex.dbg`, `get clk.cal.break` | bench: the listens behind the windows; the last flywheel break |
+| `set clk.flex.listen <s>` | bench: one FLEX listen now |
 | `get clk.cal.t` | for checking: clock tick count, ms since boot, the trim's total in µs |
 
 Example:
 
 ```
-> flex: clock -15.628 ppm (trim +15.628), using mesh | vs radio -15.573 (13 pairs 0 breaks) | offset -0.055 | mesh -0.019 (7) | flex -+0.000
+> flex: -15.509 ppm, mesh | radio -15.513 (20/0) | off +0.004 | mesh +0.066 (10) | flex -
 ```
+
+The clock's error (the trim is its negative) and the level in use; the clock vs the radio crystal (good pairs
+in the window / breaks); the slow offset applied; the mesh median and how many radios; FLEX's estimate
+(`-`: none yet).
 
 ## Limits
 

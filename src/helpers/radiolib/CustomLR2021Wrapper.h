@@ -1080,6 +1080,9 @@ public:
     bool _cc_flex_ok = false;
     uint32_t _cc_windows = 0, _cc_catches = 0, _cc_rejects = 0, _cc_acq = 0;
     int8_t _cc_last_rssi = 0;
+    uint32_t _cc_irqs = 0, _cc_read_err = 0, _cc_acq_catches = 0;
+    uint8_t _cc_acq_miss = 0;
+    int16_t _cc_last_err = 0;
 
     struct CcSaved { uint32_t magic; uint8_t cap, every, src, rfu; float flex_mhz; int32_t slow; };
     static const uint32_t CC_MAGIC = 0x434C4B31;   // "CLK1"
@@ -1184,7 +1187,7 @@ public:
         ccSave();
     }
 
-    // FLEX windows: while not locked, a 4 s listen every 10 minutes; once locked, ~250 ms around one
+    // FLEX windows: while not locked, a 15 s listen every 10 minutes (backing off to 160 when they hear nothing); once locked, ~250 ms around one
     // predicted frame every _cc_every minutes. Only when nothing else uses the FSK listen; the mesh comes
     // first (the listen waits for a quiet radio, a transmit ends it).
     void ccFlexWindow(uint32_t now) {
@@ -1194,8 +1197,13 @@ public:
       bool locked = _cc_flex.count() > 0 && now - _cc_flex.lastMillis() < 2 * 3600000UL;
       if (_cc_win_due == 0) {   // plan the next window
         if (!locked) {
-          if (_cc_win_at && now - _cc_win_at < 600000UL) return;
-          ccOpen(4000);
+          // 10 minutes between tries, doubling after each one that heard nothing (to 160): a channel that
+          // has gone quiet costs little
+          if (_cc_catches != _cc_acq_catches) { _cc_acq_catches = _cc_catches; _cc_acq_miss = 0; }
+          uint32_t wait = 600000UL << (_cc_acq_miss < 4 ? _cc_acq_miss : 4);
+          if (_cc_win_at && now - _cc_win_at < wait) return;
+          if (_cc_win_at) _cc_acq_miss++;
+          ccOpen(15000);   // ~8 frames: one is heard nearly always where frames come in at all
           _cc_acq++;
           return;
         }
@@ -1241,7 +1249,9 @@ public:
       r->readTimestamp(2, &since);   // ticks since the sync word
       r->readTimestamp(0, &free);    // the flywheel count now (a few us later: 1 SPI command)
       uint8_t d[8];
-      if (r->fskRead(d, sizeof(d), rssi) != RADIOLIB_ERR_NONE) return;
+      _cc_irqs++;
+      int16_t rs = r->fskRead(d, sizeof(d), rssi);
+      if (rs != RADIOLIB_ERR_NONE) { _cc_read_err++; _cc_last_err = rs; return; }
       _cc_last_rssi = (int8_t)*rssi;
       if (!ccFrameLooksRight(d)) { _cc_rejects++; return; }
       int64_t t = _cc_fly.unwrap(free) - (int64_t)since;
@@ -1264,27 +1274,43 @@ public:
 
     bool ccCommand(const char* command, char* reply) {
       if (strcmp(command, "get clk.cal") == 0) {
+        // e.g. "> flex: -15.509 ppm, mesh | radio -15.513 (20/0) | off +0.004 | mesh +0.066 (10) | flex -" (kept to REPLY_MAX)
+        char b[200];
         int32_t err = 0;
         bool have = ccError(&err);
-        int n = sprintf(reply, "> %s: ", clockcal::sourceName(_cc_cap));
-        if (!have) n += sprintf(&reply[n], "no estimate yet");
-        else n += sprintf(&reply[n], "clock %+.3f ppm (trim %+.3f), using %s", err / 1000.0, -err / 1000.0,
-                          _cc_slow.have() && _cc_cap >= clockcal::SRC_MESH ? clockcal::sourceName(_cc_slow.source()) : "radio");
-        n += sprintf(&reply[n], " | vs radio %+.3f (%lu pairs %lu breaks", _cc_fly.valid() ? _cc_fly.ppb() / 1000.0 : 0.0,
-                     (unsigned long)_cc_fly.pairs(), (unsigned long)_cc_fly.breaks());
-        if (_cc_fly.breaks()) n += sprintf(&reply[n], " %lu/%lu", (unsigned long)_cc_fly.bad_dt, (unsigned long)_cc_fly.bad_dr);
-        n += sprintf(&reply[n], ")");
-        if (_cc_slow.have()) n += sprintf(&reply[n], " | offset %+.3f", _cc_slow.value() / 1000.0);
-        n += sprintf(&reply[n], " | mesh %+.3f (%d)", _cc_mesh_ppb / 1000.0, _cc_mesh_n);
-        if (_cc_flex_mhz > 0) n += sprintf(&reply[n], " | flex %s%+.3f", _cc_flex_ok ? "" : "-", _cc_flex_ppb / 1000.0);
+        int n = snprintf(b, sizeof(b), "> %s: ", clockcal::sourceName(_cc_cap));
+        if (!have) n += snprintf(&b[n], sizeof(b) - n, "no estimate yet");
+        else n += snprintf(&b[n], sizeof(b) - n, "%+.3f ppm, %s", err / 1000.0,
+                           _cc_slow.have() && _cc_cap >= clockcal::SRC_MESH ? clockcal::sourceName(_cc_slow.source()) : "radio");
+        n += snprintf(&b[n], sizeof(b) - n, " | radio %+.3f (%lu/%lu)", _cc_fly.valid() ? _cc_fly.ppb() / 1000.0 : 0.0,
+                      (unsigned long)_cc_fly.pairs(), (unsigned long)_cc_fly.breaks());
+        if (_cc_slow.have()) n += snprintf(&b[n], sizeof(b) - n, " | off %+.3f", _cc_slow.value() / 1000.0);
+        n += snprintf(&b[n], sizeof(b) - n, " | mesh %+.3f (%d)", _cc_mesh_ppb / 1000.0, _cc_mesh_n);
+        if (_cc_flex_mhz > 0) {
+          if (_cc_flex_ok) snprintf(&b[n], sizeof(b) - n, " | flex %+.3f", _cc_flex_ppb / 1000.0);
+          else snprintf(&b[n], sizeof(b) - n, " | flex -");
+        }
+        b[REPLY_MAX] = 0;
+        strcpy(reply, b);
+        return true;
+      }
+      if (strcmp(command, "get clk.cal.break") == 0) {   // the last pair that broke the flywheel: device ticks / radio ticks
+        snprintf(reply, REPLY_MAX, "> %lu breaks, last %lu/%lu", (unsigned long)_cc_fly.breaks(),
+                 (unsigned long)_cc_fly.bad_dt, (unsigned long)_cc_fly.bad_dr);
         return true;
       }
       if (strcmp(command, "get clk.flex") == 0) {
         if (_cc_flex_mhz <= 0) { strcpy(reply, "> off"); return true; }
-        sprintf(reply, "> %.4f MHz every %u min: %lu windows, %lu acquire, %lu catches (%d kept), %lu refused, rssi %d, last %lus ago",
-                _cc_flex_mhz, _cc_every, (unsigned long)_cc_windows, (unsigned long)_cc_acq, (unsigned long)_cc_catches,
-                _cc_flex.count(), (unsigned long)_cc_rejects, _cc_last_rssi,
-                (unsigned long)(_cc_flex.count() ? (millis() - _cc_flex.lastMillis()) / 1000 : 0));
+        snprintf(reply, REPLY_MAX, "> %.4f MHz /%u min: %lu windows (%lu acq), %lu catches (%d kept), %lu refused, rssi %d, last %lus ago",
+                 _cc_flex_mhz, _cc_every, (unsigned long)_cc_windows, (unsigned long)_cc_acq, (unsigned long)_cc_catches,
+                 _cc_flex.count(), (unsigned long)_cc_rejects, _cc_last_rssi,
+                 (unsigned long)(_cc_flex.count() ? (millis() - _cc_flex.lastMillis()) / 1000 : 0));
+        return true;
+      }
+      if (strcmp(command, "get clk.flex.dbg") == 0) {   // the FSK listens behind the windows
+        snprintf(reply, REPLY_MAX, "> listens %lu held %lu cut %lu fail %lu, %lu ms | irq %lu readerr %lu (%d)",
+                 (unsigned long)_fsk_listens, (unsigned long)_fsk_held, (unsigned long)_fsk_cut, (unsigned long)_fsk_fail,
+                 (unsigned long)_fsk_total_ms, (unsigned long)_cc_irqs, (unsigned long)_cc_read_err, _cc_last_err);
         return true;
       }
       // the corrected clock for checking against GPS: device tick count, ms since boot at it, the trim's total (us)
@@ -1321,6 +1347,14 @@ public:
           _cc_win_at = 0;
         }
         ccSave();
+        strcpy(reply, "OK");
+        return true;
+      }
+      if (strncmp(command, "set clk.flex.listen ", 20) == 0) {   // bench: one listen of n seconds now
+        int sec = atoi(&command[20]);
+        if (_cc_flex_mhz <= 0 || sec < 1 || sec > 600 || _fsk_state != FSK_IDLE) { strcpy(reply, "Error: needs clk.flex set, 1-600 s, no listen on"); return true; }
+        ccOpen((uint32_t)sec * 1000);
+        _cc_acq++;
         strcpy(reply, "OK");
         return true;
       }
