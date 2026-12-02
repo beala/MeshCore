@@ -225,11 +225,16 @@ bool FlexFit::nextBest(int64_t radio_t, int64_t* out, int* phase, int span) cons
   int best = 0;
   double best_s = -1;
   if (span < 1) span = 1;
+  // a frame never tried counts as the channel's average, not as an even bet: on a channel that sends one
+  // frame in four an even bet looked better than any frame tried, and the windows went exploring
+  double h = 0, n = 0;
+  for (int i = 0; i < PHASES; i++) { h += _hits[i]; n += _tries[i]; }
+  double avg = (h + 1.0) / (n + 2.0);
   for (int i = 0; i < PHASES; i++) {   // the earliest of the best: ties go to the sooner frame
     double none = 1.0;                 // chance none of the span's frames is sent
     for (int j = 0; j < span; j++) {
       int ph = (p0 + i + j) % PHASES;
-      none *= 1.0 - (_hits[ph] + 1.0) / (_tries[ph] + 2.0);
+      none *= 1.0 - (_hits[ph] + 2.0 * avg) / (_tries[ph] + 2.0);
     }
     double s = 1.0 - none;
     if (s > best_s + 1e-9) { best_s = s; best = i; }

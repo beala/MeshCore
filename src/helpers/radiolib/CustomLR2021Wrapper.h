@@ -589,7 +589,7 @@ public:
       }
       return true;
     }
-    // FLEX pager test: 'set flex <MHz> <sync hex> <minutes> [rxbw kHz] [np|lp]' (np: no preamble detection, lp: long preamble mode) listens at 1600 bit/s, +/-4.8 kHz,
+    // FLEX pager test: 'set flex <MHz> <sync hex> <minutes> [rxbw kHz] [np|lp] [big]' (big: 48 bytes, read with 'get flex.big <n>'; (np: no preamble detection, lp: long preamble mode) listens at 1600 bit/s, +/-4.8 kHz,
     // 8 bytes after the sync word; 'set flex off'; 'get flex.log [since]': '> total;seq rtc ts_sync
     // ts_free rssi hex'; 'get flex.stat'
     if (strncmp(command, "set flex ", 9) == 0) {
@@ -622,7 +622,8 @@ public:
       cfg.dev_khz = 4.8f;
       cfg.rxbw_khz = bw > 0 ? bw : 19.2f;
       cfg.sync_len = sl;
-      cfg.pkt_len = 8;
+      cfg.pkt_len = strstr(e, "big") ? 48 : 8;   // 'big': 48 bytes, through the frame's first data block
+      _flex_len = (uint8_t)cfg.pkt_len;
       if (!_clk_init) clkInit();
       _flex_on = true;
       bool ok = startFskListen(cfg, mins * 60000UL);
@@ -654,6 +655,18 @@ public:
       sprintf(reply, "> on %d state %u frames %lu fsk packets %lu listens %lu fail %lu cut %lu",
               _flex_on, _fsk_state, (unsigned long)_flex_total, (unsigned long)_fsk_packets,
               (unsigned long)_fsk_listens, (unsigned long)_fsk_fail, (unsigned long)_fsk_cut);
+      return true;
+    }
+    if (strncmp(command, "get flex.big ", 13) == 0) {   // one frame's 48 bytes: '> total;seq rssi hex' (the oldest kept from <seq> on)
+      uint32_t since = strtoul(&command[13], NULL, 10);
+      uint32_t first = _flex_total > FLEX_LOG ? _flex_total - FLEX_LOG : 0;
+      uint32_t s = since > first ? since : first;
+      int n = sprintf(reply, "> %lu", (unsigned long)_flex_total);
+      if (s < _flex_total) {
+        const FlexRec& f = _flex_log[s % FLEX_LOG];
+        n += sprintf(&reply[n], ";%lu %d ", (unsigned long)s, f.rssi);
+        for (int i = 0; i < 48; i++) n += sprintf(&reply[n], "%02x", f.d[i]);
+      }
       return true;
     }
     if (strncmp(command, "get flex.log", 12) == 0) {
@@ -912,7 +925,8 @@ public:
         rs = r->fskRead(p.data, p.len, &rssi);
 #if defined(CLOCK_CAL_TEST) && defined(NRF52_PLATFORM)
         if (_flex_on && rs == RADIOLIB_ERR_NONE) {
-          memcpy(fr.d, p.data, sizeof(fr.d));
+          memset(fr.d, 0, sizeof(fr.d));
+          memcpy(fr.d, p.data, p.len < sizeof(fr.d) ? p.len : sizeof(fr.d));
           fr.rssi = (int8_t)rssi;
           _flex_log[_flex_total % FLEX_LOG] = fr;
           _flex_total++;
@@ -1094,6 +1108,7 @@ public:
     uint8_t _cc_code = 0;            // index of the speed code of the code listened for
     int8_t _cc_win_phase = -1;       // the first frame (of 32) the open window covers; -1: not an aimed window
     bool _cc_win_hit = false;
+    uint32_t _cc_win_listens = 0, _cc_win_cut = 0;   // the listen counters when the window was asked for
     // frames an aimed window covers: on 1 Dec 3 single-frame windows in a row found empty slots
     static constexpr int CC_SPAN = 3;
 
@@ -1214,19 +1229,25 @@ public:
           // has gone quiet costs little
           if (_cc_catches != _cc_acq_catches) { _cc_acq_catches = _cc_catches; _cc_acq_miss = 0; }
           // a miss tries the next speed code a minute later; once all have missed, the wait doubles
-          bool cycling = _cc_win_at && _cc_catches == _cc_acq_catches && _cc_code != 0;
+          // (a code that has caught frames here is kept: the channel's kind of frame doesn't change)
+          bool known = _cc_catches > 0;
+          bool cycling = !known && _cc_win_at && _cc_catches == _cc_acq_catches && _cc_code != 0;
           uint32_t wait = cycling ? 60000UL : 600000UL << (_cc_acq_miss < 4 ? _cc_acq_miss : 4);
           if (_cc_win_at && now - _cc_win_at < wait) return;
           if (_cc_win_at && _cc_catches == _cc_acq_catches) {   // the last lock-on heard nothing
-            _cc_code = (_cc_code + 1) % 5;
-            if (_cc_code == 0) _cc_acq_miss++;
+            if (known) _cc_acq_miss++;
+            else {
+              _cc_code = (_cc_code + 1) % 5;
+              if (_cc_code == 0) _cc_acq_miss++;
+            }
           }
           ccOpen(15000);   // ~8 frames: one is heard nearly always where frames come in at all
           _cc_acq++;
           return;
         }
         if (_cc_win_phase >= 0) {   // the last aimed window heard nothing: all its frames were empty
-          if (!_cc_win_hit)
+          // (a window that never got the radio, or was cut short by a transmit, says nothing about them)
+          if (!_cc_win_hit && _fsk_listens != _cc_win_listens && _fsk_cut == _cc_win_cut)
             for (int j = 0; j < CC_SPAN; j++) _cc_flex.score((_cc_win_phase + j) % clockcal::FlexFit::PHASES, false);
           _cc_win_phase = -1;
         }
@@ -1265,6 +1286,8 @@ public:
       memcpy(cfg.sync, sync, 6);
       cfg.sync_len = 6;
       cfg.pkt_len = 8;
+      _cc_win_listens = _fsk_listens;
+      _cc_win_cut = _fsk_cut;
       if (!startFskListen(cfg, ms)) return;
       _cc_listen = true;
       _cc_win_at = millis();
@@ -1410,10 +1433,11 @@ public:
 #if defined(CLOCK_CAL_TEST) && defined(NRF52_PLATFORM)
     // FLEX pager frames heard: the RTC1 tick, radio ticks since the frame's sync word, the free-running
     // radio count (index 0), and the 8 bytes after the sync word
-    struct FlexRec { uint32_t rtc, ts_sync, ts_free; uint8_t d[8]; int8_t rssi; };
-    static const int FLEX_LOG = 24;
+    struct FlexRec { uint32_t rtc, ts_sync, ts_free; uint8_t d[48]; int8_t rssi; };
+    static const int FLEX_LOG = 12;
     FlexRec _flex_log[FLEX_LOG];
     uint32_t _flex_total = 0;
+    uint8_t _flex_len = 8;
     bool _flex_on = false;
     void clkInit() {
       CustomLR2021* r = (CustomLR2021 *)_radio;

@@ -29,8 +29,9 @@ and `CustomLR2021Wrapper.h`.
    worst case: a node whose radio crystal is 1 ppm off ends up within 0.2.
 3. **FLEX pager frames** (`flex`, US). Paging networks send frames on a 1.875 s grid locked to GPS. A
    short listen on the pager channel times one frame's sync word on the radio's count; frames caught an
-   hour or more apart give the radio crystal against GPS. Replaying the first night's catches suggested
-   under 0.01 ppm; the firmware's own windows haven't been measured against GPS for long yet.
+   hour or more apart give the radio crystal against GPS. Running live on 1 Dec the corrected clock came within
+   0.01 ppm of GPS (under 1 ms a day) about 3 hours after FLEX took over and stayed there for the 2 hours
+   measured; a board beside it on the mesh median stayed at +0.13.
 
 The node uses the best one it has: FLEX if it's on and has caught frames over the last hour or more, else
 the mesh median, else the radio crystal alone. The offset from level 2 or 3 changes slowly (a 1 hour time
@@ -44,13 +45,16 @@ The radio can listen to one thing at a time, so a FLEX listen is time the mesh i
 - Until the first frame is caught: a 15 s listen. The sync word includes the frame's speed code, so a
   listen hears one of FLEX's five kinds of frame; one that hears nothing tries the next kind a minute later.
   After all five, the wait is 10 minutes, doubling after each round that hears nothing, up to 160 minutes,
-  so a channel that has gone quiet costs little.
+  so a channel that has gone quiet costs little. A kind that has caught frames is kept: a lock lost later
+  doesn't go back through the other four.
 - After that the frames' times are known, so a listen is about 4 s around three predicted frames in a
   row, every 20 minutes (`set clk.flex.every`): 0.3% of the time.
 - Not every slot carries a frame, and a channel sends some frames of each minute far more often than
   others (on the first night frames 14 to 16 of each 32 were sent in 60-70% of minutes, the rest in about
   11%). Hits and misses are kept for each frame of the 32, and the next window goes to the soonest three
-  frames in a row most likely to hold one (`get clk.flex.frames`).
+  frames in a row most likely to hold one (`get clk.flex.frames`). A frame never tried counts as the
+  channel's average (as an even bet it looked better than any frame tried, and the windows went exploring).
+  A window that never got the radio, or was cut short, isn't scored.
 - A listen waits for a quiet radio (no packet coming in, none just heard or sent), and a transmit ends it.
 - Only when nothing else is using the radio's FSK listen (weather sensors and the like come first).
 
@@ -80,12 +84,40 @@ in the window / breaks); the slow offset applied; the mesh median and how many r
 
 ## Limits
 
-- It corrects the clock's rate, not its time. A node that reboots still needs its time from somewhere.
+- It corrects the clock's rate, not its time. A node that reboots still needs its time from somewhere
+  (FLEX could give it: see below).
 - Level 1 needs a temperature-compensated radio crystal. The NiceRF LR2021 modules measured have one.
 - Boards with an RTC chip tell the time from that chip, which isn't trimmed.
 - The mesh median is only as good as the mesh's middle radio. On the first night it was 0.13 to 0.16 ppm
   fast.
 - FLEX is a US paging system. The channel has to be set by hand for now.
+
+## FLEX also carries the time (measured, not in the firmware yet)
+
+The correction above uses only when frames arrive. The frames also say what time it is:
+
+- **Within the hour.** The 4 bytes after the sync word's repeat (bytes 4-7 of the listen's payload) are
+  the frame info word: cycle 0-14 and frame 0-127, with a BCH(31,21) code and a checksum. A frame starts
+  cycle x 240 s + frame x 1.875 s into the hour. Of 4240 frames caught on the first night 4211 passed both
+  checks, and all 4186 that could be timed started at that moment of GPS time with 15 us of spread. GPS
+  time has no leap seconds: this tower's hour runs 18 s ahead of UTC.
+- **Date, hour and time zone.** The first data block can carry extra block information words: date (type
+  001), time (010) and a system word with the time zone and a daylight saving bit (101). The tables are in
+  Motorola's MC68175 FLEX decoder datasheet, appendix A. The time is local and is the moment frame 0 of the
+  cycle started; the year counts from 1994 modulo 32 (0 is 2026). A carrier that sends time has to send it
+  in frame 0 of cycle 0, so once an hour at least; this one also sent it in frame 0 of cycle 9 and not of
+  cycle 8.
+- **The radio can read them.** This channel's data is 4-level FSK at 1600 symbols a second, which the
+  LR2021 can't receive as such. But one of the two bits in each symbol (phase A) is just which side of
+  the centre the frequency is on, so the same 2-level listen kept going for 48 bytes reads it: info word,
+  second sync, then block 0 as 8 interleaved BCH words. At -93 to -97 dBm 964 of 968 words were usable. The
+  frame caught at 21:35:42 on 1 Dec read month 12, day 1, year 0, 21:36:00, GMT-7, standard time: right,
+  on the tower's clock.
+
+So a board could set its clock after a restart from one frame. Not known yet: how other carriers do it
+(sending time is optional, and the 18 s may be this carrier's), and the frame kinds whose data runs at
+3200 symbols a second, which need a different listen. Bench: `set flex <MHz> <sync hex> <min> big` listens
+with 48 bytes, `get flex.big <n>` reads frame n.
 
 ## The FLEX sync word
 
