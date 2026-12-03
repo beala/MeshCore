@@ -30,21 +30,29 @@ public:
   static bool isLegacyEnvelope(int env_len) { return env_len % 16 == 2; }
 
   /** \returns  envelope length written to dest (at most src_len + OVERHEAD_MAX), or 0 on error */
-  static int seal(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len);
+  static int seal(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len, const uint8_t* psk = NULL);
 
   /** \returns  plaintext length (> 0) on success, or 0 if the envelope doesn't verify. dest is untouched on failure. */
-  static int open(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len);
+  static int open(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len, const uint8_t* psk = NULL);
+
+  /**
+   * seal() and open() take an optional pre-shared key (PSK_SIZE bytes, see docs/contact_psk.md).
+   * It only exists in v2: v1 envelopes are never made or accepted with one.
+   */
 
   /** 8-byte identifier of a secret, used as a key for stored policies (doesn't reveal the secret) */
   static void policyId(const uint8_t* secret, uint8_t id[8]);
 
-  /** the 32-byte AES-SIV key derived from a 32-byte MeshCore secret (exposed for test vectors) */
-  static void deriveKey(const uint8_t* secret, uint8_t key[32]);
+  /**
+   * the 32-byte AES-SIV key derived from a 32-byte MeshCore secret (exposed for test vectors).
+   * psk: a contact's pre-shared key (PSK_SIZE bytes) to mix into the secret first, or NULL.
+   */
+  static void deriveKey(const uint8_t* secret, uint8_t key[32], const uint8_t* psk = NULL);
 
   static const int PSK_SIZE = 32;
 
   /**
-   * A contact's secret with a pre-shared key mixed in (see docs/contact_psk.md):
+   * A contact's secret with a pre-shared key mixed in, as deriveKey() uses it:
    *   out = HMAC-SHA256(key = psk, msg = "MeshCore contact PSK v1" || secret)
    * Someone who works out the X25519 secret still needs the pre-shared key. out may be secret.
    */

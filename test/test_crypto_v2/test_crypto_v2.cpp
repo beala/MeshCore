@@ -108,6 +108,15 @@ TEST(CryptoV2, PreSharedKeyMixAndCheck) {
   CryptoV2::pskCheck(psk.data(), check);
   EXPECT_EQ(H("649e26be"), std::vector<uint8_t>(check, check + 4));
 
+  // the v2 key with a pre-shared key is the v2 key of the mixed secret
+  uint8_t k1[32], k2[32], k0[32];
+  CryptoV2::deriveKey(s.data(), k1, psk.data());
+  CryptoV2::deriveKey(out, k2);
+  CryptoV2::deriveKey(s.data(), k0);
+  EXPECT_EQ(0, memcmp(k1, k2, 32));
+  EXPECT_NE(0, memcmp(k1, k0, 32));
+  EXPECT_EQ(H("06b6fa9ad5c67a455bc8931b2a76ee83fdd0521ca0908d8feb6bdbe35c6a96fa"), std::vector<uint8_t>(k1, k1 + 32));
+
   // in place, and a different key or secret gives a different result
   std::vector<uint8_t> in_place = s;
   CryptoV2::mixPsk(in_place.data(), psk.data(), in_place.data());

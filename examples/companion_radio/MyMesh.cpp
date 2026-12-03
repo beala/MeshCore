@@ -3,8 +3,6 @@
 #include <AesSiv.h>
 #include <helpers/EntropyPool.h>
 
-static MyMesh* psk_mesh;   // the mesh whose pre-shared keys ContactInfo secrets are mixed with
-
 #include <Arduino.h> // needed for PlatformIO
 #ifdef ENABLE_WIFI_INTERFACE
 #include <WiFi.h>
@@ -1544,8 +1542,6 @@ void MyMesh::begin() {
   addChannel("Public", PUBLIC_GROUP_PSK); // pre-configure public channel
   _store->loadChannels(this);
   getRNG()->random(_psk_lost_key, sizeof(_psk_lost_key));
-  psk_mesh = this;
-  ContactInfo::secretMixer() = mixContactSecret;
   _store->loadCryptoPolicies(crypto_policies, contact_psks, _crypto_seq);
   if (_prefs.crypto_seq > _crypto_seq) {
     // prefs say a newer policy file was saved than the one we could load: it was lost or rolled back.
@@ -1554,7 +1550,7 @@ void MyMesh::begin() {
     MESH_DEBUG_PRINTLN("encryption policies lost (have seq %u, expected %u): v2 only until recovered",
                        _crypto_seq, _prefs.crypto_seq);
   }
-  forgetSharedSecrets();   // worked out again with the pre-shared keys just loaded
+  rebuildPskIds();
 
   // one listen at a time (MyMeshListens.cpp); settings from before that may have several on: keep
   // the first of Meshtastic, Weather, Aircraft (the order of their channels)
@@ -2132,6 +2128,7 @@ void MyMesh::handleCmdFrame(size_t len) {
         identity.readFrom(&cmd_frame[1], 64);
         if (_store->saveMainIdentity(identity)) {
           self_id = identity;
+          rebuildPskIds();   // the secrets shared with contacts changed with our key
           writeOKFrame();
           // re-load contacts, to invalidate ecdh shared_secrets
           resetContacts();
@@ -2761,15 +2758,50 @@ int MyMesh::findChannelForCLI(const char* arg, ChannelDetails& ch) {
   return -1;
 }
 
-// Pre-shared keys (docs/contact_psk.md). Called once for each contact's X25519 secret: a contact
-// with a pre-shared key gets it mixed in. If saved keys were lost, we can't tell which chat
-// contacts had one, so all without one get a key nobody has: nothing readable is sent to them,
-// and nothing from them is accepted, until 'set crypto.recover'.
-void MyMesh::mixContactSecret(const uint8_t* pub_key, uint8_t type, uint8_t* secret) {
-  if (psk_mesh == NULL) return;
-  const uint8_t* psk = psk_mesh->contact_psks.get(pub_key);
-  if (psk == NULL && type == ADV_TYPE_CHAT && psk_mesh->pskKeysLost()) psk = psk_mesh->_psk_lost_key;
-  if (psk) mesh::CryptoV2::mixPsk(secret, psk, secret);
+// Pre-shared keys (docs/contact_psk.md) only exist in v2 encryption. A contact with one is
+// v2only, and its v2 packets are made and opened with the key mixed in. Contact secrets and v1
+// are untouched.
+
+// If saved policies were lost or rolled back, fail closed: v2 only for everything until 'set crypto.recover'
+uint8_t MyMesh::getCryptoPolicy(const uint8_t* secret) {
+  if (_crypto_lost) return CRYPTO_POLICY_V2_ONLY;
+  if (contact_psks.count() > 0) {
+    uint8_t id[8];
+    mesh::CryptoV2::policyId(secret, id);
+    if (contact_psks.getById(id)) return CRYPTO_POLICY_V2_ONLY;
+  }
+  return crypto_policies.get(secret);
+}
+
+const uint8_t* MyMesh::getCryptoPsk(const uint8_t* secret) {
+  bool lost = pskKeysLost();
+  if (contact_psks.count() == 0 && !lost) return NULL;
+  uint8_t id[8];
+  mesh::CryptoV2::policyId(secret, id);
+  const uint8_t* psk = contact_psks.getById(id);
+  if (psk || !lost) return psk;
+  // Saved keys were lost, so we can't tell which contacts had one. Every contact gets a key
+  // nobody has: nothing readable is sent to them, and nothing from them is accepted, until
+  // 'set crypto.recover'. Channels never have keys.
+#ifdef MAX_GROUP_CHANNELS
+  for (int i = 0; i < MAX_GROUP_CHANNELS; i++) {
+    ChannelDetails ch;
+    if (getChannel(i, ch) && memcmp(ch.channel.secret, secret, PUB_KEY_SIZE) == 0) return NULL;
+  }
+#endif
+  return _psk_lost_key;
+}
+
+// Keys are found by the id of the X25519 secret with their contact. Works them out from the
+// contacts' public keys: after loading, and whenever this radio's own key changes.
+void MyMesh::rebuildPskIds() {
+  for (int i = 0; i < contact_psks.count(); i++) {
+    uint8_t secret[PUB_KEY_SIZE], id[8];
+    self_id.calcSharedSecret(secret, contact_psks.entry(i).pub_key);
+    mesh::CryptoV2::policyId(secret, id);
+    contact_psks.setId(i, id);
+    memset(secret, 0, sizeof(secret));
+  }
 }
 
 // "> Alice: v2only + pre-shared key (check 1a2b3c4d)"
@@ -2787,7 +2819,8 @@ void MyMesh::contactCryptoStatus(const ContactInfo& c, char* reply) {
   }
 }
 
-// A contact with a pre-shared key stays on v2only: v1's 2-byte seal isn't worth keeping a key for.
+// A contact with a pre-shared key is v2only whatever its saved policy, so say so instead of
+// saving a policy that wouldn't apply.
 bool MyMesh::setContactCryptoPolicy(ContactInfo& c, uint8_t policy, char* reply) {
   if (policy != CRYPTO_POLICY_V2_ONLY && contact_psks.get(c.id.pub_key)) {
     sprintf(reply, "Error: %s has a pre-shared key, which needs v2only. To remove the key: set psk none %s", c.name, c.name);
@@ -2796,8 +2829,8 @@ bool MyMesh::setContactCryptoPolicy(ContactInfo& c, uint8_t policy, char* reply)
   return setCryptoPolicy(c.getSharedSecret(self_id), policy, reply);
 }
 
-// Sets (or with psk NULL, removes) a contact's pre-shared key and saves it. The contact's secret
-// changes with it, and the new secret is v2only. If anything fails, nothing is changed.
+// Sets (or with psk NULL, removes) a v2 contact's pre-shared key and saves it. If saving fails,
+// nothing is changed. The contact's saved policy is left alone, and applies again without the key.
 bool MyMesh::setContactPsk(ContactInfo& c, const uint8_t* psk, char* reply) {
   if (_cli_remote) {
     strcpy(reply, "Error: pre-shared keys can only be changed on this device");
@@ -2807,46 +2840,28 @@ bool MyMesh::setContactPsk(ContactInfo& c, const uint8_t* psk, char* reply) {
     strcpy(reply, "Error: saved policies were lost. Run set crypto.recover first");
     return false;
   }
-  uint8_t old_psk[mesh::CryptoV2::PSK_SIZE], old_secret[PUB_KEY_SIZE];
-  uint8_t old_policy = CRYPTO_POLICY_LEGACY;
+  const uint8_t* secret = c.getSharedSecret(self_id);
+  if (psk && getCryptoPolicy(secret) == CRYPTO_POLICY_LEGACY) {
+    sprintf(reply, "Error: %s is on legacy encryption. Pre-shared keys are for v2 contacts: set crypto v2 %s", c.name, c.name);
+    return false;
+  }
+  uint8_t id[8], old_psk[mesh::CryptoV2::PSK_SIZE];
+  mesh::CryptoV2::policyId(secret, id);
   const uint8_t* cur = contact_psks.get(c.id.pub_key);
   bool had = cur != NULL;
-  if (had) {
-    memcpy(old_psk, cur, sizeof(old_psk));
-    memcpy(old_secret, c.getSharedSecret(self_id), sizeof(old_secret));
-    old_policy = crypto_policies.get(old_secret);
-  } else if (psk == NULL) {
-    return true;   // none to remove
-  }
+  if (had) memcpy(old_psk, cur, sizeof(old_psk));
+  else if (psk == NULL) return true;   // none to remove
 
-  const char* err = "Error: no room for another pre-shared key";
   bool ok = true;
-  if (psk) ok = contact_psks.set(c.id.pub_key, psk); else contact_psks.remove(c.id.pub_key);
-  if (ok) {
-    c.shared_secret_valid = false;
-    if (had) crypto_policies.set(old_secret, CRYPTO_POLICY_LEGACY);   // the old key's policy goes with it
-    if (psk) {
-      ok = crypto_policies.set(c.getSharedSecret(self_id), CRYPTO_POLICY_V2_ONLY);
-      err = "Error: policy table full";
-    }
-    if (ok) {
-      ok = saveCryptoPolicies();
-      err = "Error: couldn't save, nothing changed";
-    }
-    if (!ok) {   // put everything back
-      if (psk) crypto_policies.set(c.getSharedSecret(self_id), CRYPTO_POLICY_LEGACY);
-      if (had) {
-        contact_psks.set(c.id.pub_key, old_psk);
-        crypto_policies.set(old_secret, old_policy);
-      } else {
-        contact_psks.remove(c.id.pub_key);
-      }
-      c.shared_secret_valid = false;
-    }
+  if (psk) ok = contact_psks.set(c.id.pub_key, id, psk); else contact_psks.remove(c.id.pub_key);
+  if (!ok) {
+    strcpy(reply, "Error: no room for another pre-shared key");
+  } else if (!saveCryptoPolicies()) {
+    if (had) contact_psks.set(c.id.pub_key, id, old_psk); else contact_psks.remove(c.id.pub_key);
+    strcpy(reply, "Error: couldn't save, nothing changed");
+    ok = false;
   }
   memset(old_psk, 0, sizeof(old_psk));
-  memset(old_secret, 0, sizeof(old_secret));
-  if (!ok) strcpy(reply, err);
   return ok;
 }
 
@@ -2919,13 +2934,14 @@ bool MyMesh::handlePskCommand(const char* command, char* reply) {
         uint8_t pub[PUB_KEY_SIZE];
         memcpy(pub, contact_psks.entry(i).pub_key, PUB_KEY_SIZE);
         if (memcmp(pub, prefix, len / 2) != 0) continue;
-        uint8_t old[mesh::CryptoV2::PSK_SIZE];
+        uint8_t old[mesh::CryptoV2::PSK_SIZE], id[8];
         memcpy(old, contact_psks.entry(i).psk, sizeof(old));
+        memcpy(id, contact_psks.entry(i).id, sizeof(id));
         contact_psks.remove(pub);
         if (saveCryptoPolicies()) {
           strcpy(reply, "OK - pre-shared key removed");
         } else {
-          contact_psks.set(pub, old);
+          contact_psks.set(pub, id, old);
           strcpy(reply, "Error: couldn't save, nothing changed");
         }
         memset(old, 0, sizeof(old));
@@ -2953,7 +2969,7 @@ bool MyMesh::handlePskCommand(const char* command, char* reply) {
           mesh::Utils::toHex(hex, psk, sizeof(psk));
           sprintf(reply, "OK - %s: check %s. Key for their radio: %s", c->name, chk, hex);
         } else {
-          sprintf(reply, "OK - %s: check %s, v2only", c->name, chk);
+          sprintf(reply, "OK - %s: check %s", c->name, chk);
         }
       }
     }
@@ -3170,7 +3186,6 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
       uint8_t had_psks = _prefs.crypto_psks;
       _crypto_lost = false;   // accept the policies that did load (possibly older, possibly none)
       if (saveCryptoPolicies()) {
-        forgetSharedSecrets();   // contacts are no longer locked out for a lost pre-shared key
         sprintf(reply, "OK - using the %d saved policies that loaded. Check v2only contacts and channels%s",
                 crypto_policies.count(), keys_lost ? ". Pre-shared keys were lost: set them again (get psk)" : "");
       } else {
@@ -3221,7 +3236,7 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     char* dp = reply;
     if (_crypto_lost) {
       sprintf(reply, "> WARNING: saved policies were lost, everything is v2only%s until: set crypto.recover",
-              pskKeysLost() ? " and chat contacts can't be messaged" : "");
+              pskKeysLost() ? " and contacts can't be messaged" : "");
       return true;
     }
     dp += sprintf(dp, ">");

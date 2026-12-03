@@ -100,7 +100,7 @@ K   = HMAC-SHA256(key = PRK, msg = "MeshCore AES-SIV v2 key" || 0x01)   ; HKDF-E
 ```
 
 `secret` is the same 32 bytes v1 uses as its HMAC key:
-- **Contacts:** the X25519 shared secret, or, for a contact with a [pre-shared key](contact_psk.md), that secret with the key mixed in.
+- **Contacts:** the X25519 shared secret. For a contact with a [pre-shared key](contact_psk.md), the key is mixed into it first, for this derivation only.
 - **Channels:** the channel's `secret[32]`. A 16-byte PSK is followed by 16 zero bytes.
 
 The AES-SIV key is `K`. As RFC 5297 specifies, `K[0..15]` keys S2V (AES-CMAC) and `K[16..31]` keys AES-CTR. The v2 key is independent of the v1 key and of the v1 HMAC key.

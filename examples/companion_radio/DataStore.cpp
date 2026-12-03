@@ -441,7 +441,8 @@ bool DataStore::readCryptoPolicyFile(const char* filename, CryptoPolicyTable* ta
       ok = file.read(rec, sizeof(rec)) == sizeof(rec);
       if (ok) {
         sha.update(rec, sizeof(rec));
-        if (psks) ok = psks->set(rec, &rec[PUB_KEY_SIZE]);
+        static const uint8_t no_id[8] = { 0 };   // the caller works the ids out (it has this radio's key)
+        if (psks) ok = psks->set(rec, no_id, &rec[PUB_KEY_SIZE]);
       }
       memset(rec, 0, sizeof(rec));
     }

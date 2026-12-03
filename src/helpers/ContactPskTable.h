@@ -9,12 +9,14 @@
 #endif
 
 /**
- * Pre-shared keys for contacts, by the contact's public key (docs/contact_psk.md). A contact
- * with one has it mixed into the secret its direct messages are encrypted with.
+ * Pre-shared keys for contacts on v2 encryption (docs/contact_psk.md). Each is kept with the
+ * contact's public key, and is found by CryptoV2::policyId() of the secret shared with that
+ * contact, the same way encryption policies are.
  */
 class ContactPskTable {
 public:
   struct Entry {
+    uint8_t id[8];                 // policyId of the X25519 secret with this contact (not stored: see setId)
     uint8_t pub_key[PUB_KEY_SIZE];
     uint8_t psk[mesh::CryptoV2::PSK_SIZE];
   };
@@ -37,17 +39,29 @@ public:
     return i >= 0 ? _entries[i].psk : NULL;
   }
 
-  /** \returns  false if the table is full */
-  bool set(const uint8_t* pub_key, const uint8_t* psk) {
+  /** \returns  the pre-shared key that goes with a secret's policyId, or NULL */
+  const uint8_t* getById(const uint8_t id[8]) const {
+    for (int i = 0; i < _num; i++) {
+      if (memcmp(_entries[i].id, id, 8) == 0) return _entries[i].psk;
+    }
+    return NULL;
+  }
+
+  /** id: policyId of the secret shared with pub_key. \returns  false if the table is full */
+  bool set(const uint8_t* pub_key, const uint8_t id[8], const uint8_t* psk) {
     int i = find(pub_key);
     if (i < 0) {
       if (_num >= MAX_CONTACT_PSKS) return false;
       i = _num++;
       memcpy(_entries[i].pub_key, pub_key, PUB_KEY_SIZE);
     }
+    memcpy(_entries[i].id, id, 8);
     memcpy(_entries[i].psk, psk, sizeof(_entries[i].psk));
     return true;
   }
+
+  /** for entries read from storage, or after this radio's own key changed */
+  void setId(int i, const uint8_t id[8]) { memcpy(_entries[i].id, id, 8); }
 
   void remove(const uint8_t* pub_key) {
     int i = find(pub_key);

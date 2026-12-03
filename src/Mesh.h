@@ -94,6 +94,13 @@ protected:
   virtual uint8_t getCryptoPolicy(const uint8_t* secret) { return CRYPTO_POLICY_LEGACY; }
 
   /**
+   * \brief  A pre-shared key to mix into v2 packets made or opened with this secret (docs/contact_psk.md).
+   *         Only v2 uses it. A sub-class that returns one must also return CRYPTO_POLICY_V2_ONLY for the secret.
+   * \returns  CryptoV2::PSK_SIZE bytes, or NULL for none (the default).
+   */
+  virtual const uint8_t* getCryptoPsk(const uint8_t* secret) { return NULL; }
+
+  /**
    * \brief  A v2 packet from a known peer (contact) verified. Sub-classes can use this to start
    *         sending v2 to that peer. It is never called for channel or anonymous packets
    *         (channels have onChannelCryptoV2Recv).

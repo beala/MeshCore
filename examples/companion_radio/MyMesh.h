@@ -186,15 +186,16 @@ protected:
 
   // encryption policy (see CryptoV2.h)
   // If saved policies were lost or rolled back, fail closed: v2 only for everything until 'set crypto.recover'
-  uint8_t getCryptoPolicy(const uint8_t* secret) override { return _crypto_lost ? CRYPTO_POLICY_V2_ONLY : crypto_policies.get(secret); }
+  uint8_t getCryptoPolicy(const uint8_t* secret) override;
+  const uint8_t* getCryptoPsk(const uint8_t* secret) override;
   void onPeerCryptoV2Recv(int sender_idx, const uint8_t* secret) override;
   void onChannelCryptoV2Recv(const mesh::GroupChannel& channel) override;
   void upgradeCryptoToV2(const uint8_t* secret);
   bool saveCryptoPolicies();
   bool setCryptoPolicy(const uint8_t* secret, uint8_t policy, char* reply);
   // pre-shared keys for contacts (docs/contact_psk.md)
-  static void mixContactSecret(const uint8_t* pub_key, uint8_t type, uint8_t* secret);
   bool pskKeysLost() const { return _crypto_lost && _prefs.crypto_psks > 0; }
+  void rebuildPskIds();
   bool setContactCryptoPolicy(ContactInfo& c, uint8_t policy, char* reply);
   bool setContactPsk(ContactInfo& c, const uint8_t* psk, char* reply);
   void contactCryptoStatus(const ContactInfo& c, char* reply);

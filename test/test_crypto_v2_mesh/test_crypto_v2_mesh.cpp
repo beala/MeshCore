@@ -88,6 +88,7 @@ public:
 class Node : public BaseChatMesh {
 public:
   CryptoPolicyTable policies;
+  ContactPskTable psks;
   std::vector<std::string> messages;
   std::vector<std::string> group_messages;
   int upgrades = 0;
@@ -102,7 +103,14 @@ public:
       : BaseChatMesh(radio, ms, rng, rtc, mgr, tables) {}
 
   // same behaviour as the companion firmware's MyMesh
-  uint8_t getCryptoPolicy(const uint8_t* secret) override { return policies.get(secret); }
+  uint8_t getCryptoPolicy(const uint8_t* secret) override {
+    return getCryptoPsk(secret) ? CRYPTO_POLICY_V2_ONLY : policies.get(secret);
+  }
+  const uint8_t* getCryptoPsk(const uint8_t* secret) override {
+    uint8_t id[8];
+    mesh::CryptoV2::policyId(secret, id);
+    return psks.getById(id);
+  }
   void onPeerCryptoV2Recv(int, const uint8_t* secret) override {
     if (policies.get(secret) == CRYPTO_POLICY_LEGACY && policies.set(secret, CRYPTO_POLICY_V2)) upgrades++;
   }
@@ -328,34 +336,18 @@ static std::vector<uint8_t> raw(const mesh::Packet* p) {
 }
 
 // --- pre-shared keys (docs/contact_psk.md) ---
-// Both nodes are in one process, so one table stands in for each radio's own: the entry for
-// Bob's public key is the key on Alice's radio, and the other way round.
-static ContactPskTable test_psks;
-static void testMixer(const uint8_t* pub_key, uint8_t, uint8_t* secret) {
-  const uint8_t* psk = test_psks.get(pub_key);
-  if (psk) mesh::CryptoV2::mixPsk(secret, psk, secret);
-}
-
 struct PskPair : Pair {
   uint8_t psk[32];
   void SetUp() override {
     Pair::SetUp();
     memset(psk, 0x5a, sizeof(psk));
-    test_psks.clear();
-    ContactInfo::secretMixer() = testMixer;
-  }
-  void TearDown() override {
-    ContactInfo::secretMixer() = NULL;
-    test_psks.clear();
   }
   ContactInfo* contact(NodeFx& on, NodeFx& of) { return on.node.lookupContactByPubKey(of.node.self_id.pub_key, PUB_KEY_SIZE); }
-  // as the firmware's 'set psk' does: the key, the secret worked out again, and v2only for it
+  // as the firmware's 'set psk' does: the key, found by the id of the secret with that contact
   void setPsk(NodeFx& on, NodeFx& of, const uint8_t* key) {
-    ContactInfo* c = contact(on, of);
-    ASSERT_NE(nullptr, c);
-    ASSERT_TRUE(test_psks.set(of.node.self_id.pub_key, key));
-    c->shared_secret_valid = false;
-    ASSERT_TRUE(on.node.policies.set(c->getSharedSecret(on.node.self_id), CRYPTO_POLICY_V2_ONLY));
+    uint8_t id[8];
+    mesh::CryptoV2::policyId(a2b, id);
+    ASSERT_TRUE(on.node.psks.set(of.node.self_id.pub_key, id, key));
   }
   mesh::Packet* send(const char* text) {
     uint32_t ack, timeout;
@@ -375,6 +367,22 @@ TEST_F(PskPair, DeliveredWhenBothHaveTheKey) {
   bob.node.onRecvPacket(p);
   ASSERT_EQ(1u, bob.node.messages.size());
   EXPECT_EQ("quantum-safe hello", bob.node.messages[0]);
+  // v2only comes from having the key: the saved policy only got the usual upgrade to v2
+  EXPECT_EQ(CRYPTO_POLICY_V2_ONLY, bob.node.getCryptoPolicy(b2a));
+  EXPECT_EQ(CRYPTO_POLICY_V2, bob.node.policies.get(b2a));
+}
+
+TEST_F(PskPair, SecretsAndV1AreUnchangedForContactsWithoutAKey) {
+  uint8_t other[32] = { 9 };
+  uint8_t id[8];
+  mesh::CryptoV2::policyId(other, id);
+  ASSERT_TRUE(alice.node.psks.set(other, id, psk));   // a key for someone else
+  EXPECT_EQ(0, memcmp(a2b, contact(alice, bob)->getSharedSecret(alice.node.self_id), PUB_KEY_SIZE));
+  mesh::Packet* p = send("plain v1");
+  ASSERT_NE(nullptr, p);
+  EXPECT_TRUE(mesh::CryptoV2::isLegacyEnvelope(envLen(p)));
+  bob.node.onRecvPacket(p);
+  ASSERT_EQ(1u, bob.node.messages.size());
 }
 
 TEST_F(PskPair, TheX25519SecretAloneDoesNotOpenIt) {
@@ -422,18 +430,25 @@ TEST_F(PskPair, WithAKeyMessagesUnderTheX25519SecretAreRefused) {
 
 TEST(ContactPskTable, SetReplaceRemoveAndFull) {
   ContactPskTable t;
-  uint8_t pub[PUB_KEY_SIZE] = {0}, key[32];
+  uint8_t pub[PUB_KEY_SIZE] = {0}, key[32], id[8] = {0};
   for (int i = 0; i < MAX_CONTACT_PSKS; i++) {
-    pub[0] = i + 1;
+    pub[0] = id[0] = i + 1;
     memset(key, i, sizeof(key));
-    ASSERT_TRUE(t.set(pub, key));
+    ASSERT_TRUE(t.set(pub, id, key));
   }
-  pub[0] = 200;
-  EXPECT_FALSE(t.set(pub, key));       // full
+  pub[0] = id[0] = 200;
+  EXPECT_FALSE(t.set(pub, id, key));   // full
   EXPECT_EQ(nullptr, t.get(pub));
-  pub[0] = 3;
+  EXPECT_EQ(nullptr, t.getById(id));
+  pub[0] = id[0] = 3;
   memset(key, 0xee, sizeof(key));
-  EXPECT_TRUE(t.set(pub, key));        // replacing needs no room
+  EXPECT_TRUE(t.set(pub, id, key));    // replacing needs no room
+  EXPECT_EQ(t.get(pub), t.getById(id));
+  id[0] = 77;
+  t.setId(MAX_CONTACT_PSKS - 1, id);   // this radio's key changed: found by the new id
+  EXPECT_NE(nullptr, t.getById(id));
+  id[0] = MAX_CONTACT_PSKS;
+  EXPECT_EQ(nullptr, t.getById(id));
   EXPECT_EQ(MAX_CONTACT_PSKS, t.count());
   EXPECT_EQ(0, memcmp(key, t.get(pub), sizeof(key)));
   t.remove(pub);

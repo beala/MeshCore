@@ -12,7 +12,12 @@ static const uint8_t ID_LABEL[]    = "MeshCore policy id";       // NUL not incl
 static const uint8_t PSK_LABEL[]   = "MeshCore contact PSK v1";  // NUL not included
 static const uint8_t CHECK_LABEL[] = "MeshCore PSK check";       // NUL not included
 
-void CryptoV2::deriveKey(const uint8_t* secret, uint8_t key[32]) {
+void CryptoV2::deriveKey(const uint8_t* secret, uint8_t key[32], const uint8_t* psk) {
+  uint8_t mixed[PUB_KEY_SIZE];
+  if (psk) {
+    mixPsk(secret, psk, mixed);
+    secret = mixed;
+  }
   // HKDF-SHA256 (RFC 5869), salt = 32 zero bytes, IKM = secret, L = 32 (a single expand block)
   uint8_t salt[32], prk[32];
   memset(salt, 0, sizeof(salt));
@@ -27,6 +32,7 @@ void CryptoV2::deriveKey(const uint8_t* secret, uint8_t key[32]) {
   sha.update(&one, 1);
   sha.finalizeHMAC(prk, sizeof(prk), key, 32);
   memset(prk, 0, sizeof(prk));
+  memset(mixed, 0, sizeof(mixed));
 }
 
 void CryptoV2::policyId(const uint8_t* secret, uint8_t id[8]) {
@@ -54,11 +60,11 @@ void CryptoV2::pskCheck(const uint8_t psk[PSK_SIZE], uint8_t check[4]) {
   sha.finalize(check, 4);
 }
 
-int CryptoV2::seal(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len) {
+int CryptoV2::seal(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len, const uint8_t* psk) {
   if (src_len <= 0 || ctx_len < 0 || ctx_len > CTX_MAX) return 0;
 
   uint8_t key[32];
-  deriveKey(secret, key);
+  deriveKey(secret, key, psk);
   const uint8_t* ad[2] = { AD_PROTOCOL, ctx };
   size_t ad_len[2] = { sizeof(AD_PROTOCOL) - 1, (size_t)ctx_len };
   int len = AesSiv::seal(key, ad, ad_len, 2, src, src_len, dest);
@@ -69,12 +75,12 @@ int CryptoV2::seal(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int
   return len;
 }
 
-int CryptoV2::open(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len) {
+int CryptoV2::open(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len, const uint8_t* psk) {
   if (src_len <= AesSiv::TAG_SIZE || isLegacyEnvelope(src_len)) return 0;
   if (ctx_len < 0 || ctx_len > CTX_MAX || src_len > MAX_PACKET_PAYLOAD) return 0;
 
   uint8_t key[32];
-  deriveKey(secret, key);
+  deriveKey(secret, key, psk);
   const uint8_t* ad[2] = { AD_PROTOCOL, ctx };
   size_t ad_len[2] = { sizeof(AD_PROTOCOL) - 1, (size_t)ctx_len };
 

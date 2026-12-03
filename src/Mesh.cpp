@@ -85,7 +85,7 @@ void Mesh::onPacketHeard(Packet* packet) {
 
 int Mesh::encryptPayload(const uint8_t* secret, uint8_t* dest, const uint8_t* data, int data_len, const uint8_t* ctx, int ctx_len) {
   if (getCryptoPolicy(secret) != CRYPTO_POLICY_LEGACY) {
-    return CryptoV2::seal(secret, dest, data, data_len, ctx, ctx_len);
+    return CryptoV2::seal(secret, dest, data, data_len, ctx, ctx_len, getCryptoPsk(secret));
   }
   return Utils::encryptThenMAC(secret, dest, data, data_len);
 }
@@ -104,7 +104,7 @@ int Mesh::decryptPayload(const uint8_t* secret, uint8_t* dest, const uint8_t* en
     }
   } else {
     was_v2 = true;
-    len = CryptoV2::open(secret, dest, env, env_len, ctx, ctx_len);
+    len = CryptoV2::open(secret, dest, env, env_len, ctx, ctx_len, getCryptoPsk(secret));
   }
   if (len < 0 || len > MAX_PACKET_PAYLOAD) len = 0;
   memset(&dest[len], 0, MAX_PACKET_PAYLOAD - len);
@@ -151,7 +151,7 @@ bool Mesh::toLegacyForm(const uint8_t* raw, int len, uint8_t* out, int& out_len)
     int num = searchPeersByHash(peer_hash);
     for (int j = 0; j < num && plen <= 0; j++) {
       getPeerSharedSecret(secret, j);
-      plen = CryptoV2::open(secret, data, env, env_len, ctx, ctx_len);
+      plen = CryptoV2::open(secret, data, env, env_len, ctx, ctx_len, getCryptoPsk(secret));
     }
   }
   if (plen <= 0) return false;
