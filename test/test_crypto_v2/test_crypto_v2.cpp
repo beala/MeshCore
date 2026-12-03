@@ -98,6 +98,26 @@ TEST(CryptoV2, KeyDerivationAndPolicyId) {
   EXPECT_EQ(H("94378da118ec4565"), std::vector<uint8_t>(id, id + 8));
 }
 
+// reference values from Python's hmac and hashlib
+TEST(CryptoV2, PreSharedKeyMixAndCheck) {
+  auto s = H(DM_SECRET);
+  auto psk = H("a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf");
+  uint8_t out[32], check[4];
+  CryptoV2::mixPsk(s.data(), psk.data(), out);
+  EXPECT_EQ(H("3eca88dcf0cbe033b9e84c22e717400fc4570f3b92aac6089ea948b8e3155cc8"), std::vector<uint8_t>(out, out + 32));
+  CryptoV2::pskCheck(psk.data(), check);
+  EXPECT_EQ(H("649e26be"), std::vector<uint8_t>(check, check + 4));
+
+  // in place, and a different key or secret gives a different result
+  std::vector<uint8_t> in_place = s;
+  CryptoV2::mixPsk(in_place.data(), psk.data(), in_place.data());
+  EXPECT_EQ(std::vector<uint8_t>(out, out + 32), in_place);
+  uint8_t other[32];
+  psk[31] ^= 1;
+  CryptoV2::mixPsk(s.data(), psk.data(), other);
+  EXPECT_NE(0, memcmp(out, other, 32));
+}
+
 TEST(CryptoV2, MatchesReferenceVectors) {
   for (const Vec& v : VECS) {
     auto s = H(v.secret), c = H(v.ctx), p = H(v.p), e = H(v.env);

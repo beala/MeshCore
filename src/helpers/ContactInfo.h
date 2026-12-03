@@ -5,6 +5,10 @@
 
 #define OUT_PATH_UNKNOWN   0xFF
 
+// Firmware with per-contact pre-shared keys (docs/contact_psk.md) sets ContactInfo::secretMixer():
+// it is called once for each contact's X25519 secret, and may replace the secret.
+typedef void (*ContactSecretMixer)(const uint8_t* pub_key, uint8_t type, uint8_t secret[PUB_KEY_SIZE]);
+
 struct ContactInfo {
   mesh::Identity id;
   char name[32];
@@ -21,10 +25,13 @@ struct ContactInfo {
   const uint8_t* getSharedSecret(const mesh::LocalIdentity& self_id) const {
     if (!shared_secret_valid) {
       self_id.calcSharedSecret(shared_secret, id.pub_key);
+      if (secretMixer()) secretMixer()(id.pub_key, type, shared_secret);
       shared_secret_valid = true;
     }
     return shared_secret;
   }
+
+  static ContactSecretMixer& secretMixer() { static ContactSecretMixer fn = NULL; return fn; }
 
   bool isFav() const { return flags & 0x01; }
   bool isTelemBaseAllowed() const { return flags & 0x02; }

@@ -15,7 +15,7 @@ Send `/help` in any chat to see what works there.
 | `/range` | Measure the distance to this contact (two LR2021 radios, 902-928 MHz). The answer shows in the chat a few seconds later |
 | `/beep` | Make this contact's radio beep, if they've allowed you (`set find.allow`) |
 | `/beep stop` | Stop it beeping |
-| `/crypto` | Show the encryption used with this contact |
+| `/crypto` | Show the encryption used with this contact, and whether it has a [pre-shared key](contact_psk.md) |
 | `/crypto legacy`, `/crypto v2`, `/crypto v2only` | Change it |
 | `/path` | Show the route to this contact: flood, direct, or the repeaters it goes through |
 | `/path reset` | Forget the route, so the next message goes by flood and finds a new one |

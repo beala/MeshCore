@@ -395,20 +395,26 @@ void DataStore::saveChannels(DataStoreHost* host) {
 // Encryption policies are written alternately to two files, so a failed or interrupted write
 // always leaves the previous version intact. Each file:
 //   "MCPT" | version(1) | seq(4, LE) | count(2, LE) | count * (id(8) | policy(1)) | SHA256(all before)[0..7]
+// Version 2 also holds contacts' pre-shared keys (docs/contact_psk.md), before the checksum:
+//   ... | psk_count(1) | psk_count * (pub_key(32) | psk(32)) | SHA256(all before)[0..7]
+// It is only written when there are pre-shared keys, so files without them stay readable by
+// firmware that only knows version 1.
 // The newest valid file (highest seq) wins. The caller compares seq with the one it last saved,
 // so a lost or rolled-back file can be detected instead of silently relaxing policies.
 static const char* CRYPTO_POL_FILES[2] = { "/crypto_pa", "/crypto_pb" };
 static const uint8_t CRYPTO_POL_MAGIC[4] = { 'M', 'C', 'P', 'T' };
-#define CRYPTO_POL_VERSION  1
+#define CRYPTO_POL_VERSION      1
+#define CRYPTO_POL_VERSION_PSK  2
 
-bool DataStore::readCryptoPolicyFile(const char* filename, CryptoPolicyTable* table, uint32_t& seq) {
+bool DataStore::readCryptoPolicyFile(const char* filename, CryptoPolicyTable* table, ContactPskTable* psks, uint32_t& seq) {
   File file = openRead(_getContactsChannelsFS(), filename);
   if (!file) return false;
 
   SHA256 sha;
   uint8_t hdr[11];
   bool ok = file.read(hdr, sizeof(hdr)) == sizeof(hdr)
-         && memcmp(hdr, CRYPTO_POL_MAGIC, 4) == 0 && hdr[4] == CRYPTO_POL_VERSION;
+         && memcmp(hdr, CRYPTO_POL_MAGIC, 4) == 0
+         && (hdr[4] == CRYPTO_POL_VERSION || hdr[4] == CRYPTO_POL_VERSION_PSK);
   uint16_t count = 0;
   if (ok) {
     sha.update(hdr, sizeof(hdr));
@@ -417,12 +423,27 @@ bool DataStore::readCryptoPolicyFile(const char* filename, CryptoPolicyTable* ta
     ok = count <= MAX_CRYPTO_POLICIES;
   }
   if (ok && table) table->clear();
+  if (psks) psks->clear();
   for (int i = 0; ok && i < count; i++) {
     uint8_t rec[9];
     ok = file.read(rec, sizeof(rec)) == sizeof(rec);
     if (ok) {
       sha.update(rec, sizeof(rec));
       if (table) ok = table->setById(rec, rec[8]);
+    }
+  }
+  if (ok && hdr[4] == CRYPTO_POL_VERSION_PSK) {
+    uint8_t n = 0;
+    ok = file.read(&n, 1) == 1 && n <= MAX_CONTACT_PSKS;
+    if (ok) sha.update(&n, 1);
+    for (int i = 0; ok && i < n; i++) {
+      uint8_t rec[PUB_KEY_SIZE + mesh::CryptoV2::PSK_SIZE];
+      ok = file.read(rec, sizeof(rec)) == sizeof(rec);
+      if (ok) {
+        sha.update(rec, sizeof(rec));
+        if (psks) ok = psks->set(rec, &rec[PUB_KEY_SIZE]);
+      }
+      memset(rec, 0, sizeof(rec));
     }
   }
   if (ok) {
@@ -432,16 +453,18 @@ bool DataStore::readCryptoPolicyFile(const char* filename, CryptoPolicyTable* ta
   }
   file.close();
   if (!ok && table) table->clear();
+  if (!ok && psks) psks->clear();
   return ok;
 }
 
 bool DataStore::checkCryptoPolicyFile(const char* filename, uint32_t& seq) {
-  return readCryptoPolicyFile(filename, NULL, seq);
+  return readCryptoPolicyFile(filename, NULL, NULL, seq);
 }
 
 // returns false (and an empty table, seq 0) if no valid policy file exists
-bool DataStore::loadCryptoPolicies(CryptoPolicyTable& table, uint32_t& seq) {
+bool DataStore::loadCryptoPolicies(CryptoPolicyTable& table, ContactPskTable& psks, uint32_t& seq) {
   table.clear();
+  psks.clear();
   seq = 0;
   int best = -1;
   uint32_t best_seq = 0;
@@ -452,7 +475,7 @@ bool DataStore::loadCryptoPolicies(CryptoPolicyTable& table, uint32_t& seq) {
       best_seq = s;
     }
   }
-  if (best >= 0 && readCryptoPolicyFile(CRYPTO_POL_FILES[best], &table, seq)) return true;
+  if (best >= 0 && readCryptoPolicyFile(CRYPTO_POL_FILES[best], &table, &psks, seq)) return true;
 
   // early experimental builds wrote a bare list of records to /crypto_pol
   File file = openRead(_getContactsChannelsFS(), "/crypto_pol");
@@ -467,7 +490,7 @@ bool DataStore::loadCryptoPolicies(CryptoPolicyTable& table, uint32_t& seq) {
   return false;
 }
 
-bool DataStore::saveCryptoPolicies(const CryptoPolicyTable& table, uint32_t seq) {
+bool DataStore::saveCryptoPolicies(const CryptoPolicyTable& table, const ContactPskTable& psks, uint32_t seq) {
   const char* filename = CRYPTO_POL_FILES[seq & 1];   // alternate, never overwriting the newest good copy
   File file = openWrite(_getContactsChannelsFS(), filename);
   if (!file) return false;
@@ -475,7 +498,7 @@ bool DataStore::saveCryptoPolicies(const CryptoPolicyTable& table, uint32_t seq)
   SHA256 sha;
   uint8_t hdr[11];
   memcpy(hdr, CRYPTO_POL_MAGIC, 4);
-  hdr[4] = CRYPTO_POL_VERSION;
+  hdr[4] = psks.count() > 0 ? CRYPTO_POL_VERSION_PSK : CRYPTO_POL_VERSION;
   memcpy(&hdr[5], &seq, 4);
   uint16_t count = table.count();
   hdr[9] = count & 0xFF;
@@ -489,6 +512,18 @@ bool DataStore::saveCryptoPolicies(const CryptoPolicyTable& table, uint32_t seq)
     rec[8] = e.policy;
     ok = file.write(rec, sizeof(rec)) == sizeof(rec);
     sha.update(rec, sizeof(rec));
+  }
+  if (psks.count() > 0) {
+    uint8_t n = psks.count();
+    ok = ok && file.write(&n, 1) == 1;
+    sha.update(&n, 1);
+    for (int i = 0; ok && i < n; i++) {
+      const ContactPskTable::Entry& e = psks.entry(i);
+      ok = file.write(e.pub_key, sizeof(e.pub_key)) == sizeof(e.pub_key)
+        && file.write(e.psk, sizeof(e.psk)) == sizeof(e.psk);
+      sha.update(e.pub_key, sizeof(e.pub_key));
+      sha.update(e.psk, sizeof(e.psk));
+    }
   }
   uint8_t check[8];
   sha.finalize(check, sizeof(check));

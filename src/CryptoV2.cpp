@@ -9,6 +9,8 @@ namespace mesh {
 static const uint8_t AD_PROTOCOL[] = "MeshCore AEAD v2";        // 16 bytes, NUL not included
 static const uint8_t KDF_INFO[]    = "MeshCore AES-SIV v2 key";  // NUL not included
 static const uint8_t ID_LABEL[]    = "MeshCore policy id";       // NUL not included
+static const uint8_t PSK_LABEL[]   = "MeshCore contact PSK v1";  // NUL not included
+static const uint8_t CHECK_LABEL[] = "MeshCore PSK check";       // NUL not included
 
 void CryptoV2::deriveKey(const uint8_t* secret, uint8_t key[32]) {
   // HKDF-SHA256 (RFC 5869), salt = 32 zero bytes, IKM = secret, L = 32 (a single expand block)
@@ -32,6 +34,24 @@ void CryptoV2::policyId(const uint8_t* secret, uint8_t id[8]) {
   sha.update(ID_LABEL, sizeof(ID_LABEL) - 1);
   sha.update(secret, PUB_KEY_SIZE);
   sha.finalize(id, 8);
+}
+
+void CryptoV2::mixPsk(const uint8_t* secret, const uint8_t psk[PSK_SIZE], uint8_t out[32]) {
+  uint8_t mixed[32];
+  SHA256 sha;
+  sha.resetHMAC(psk, PSK_SIZE);
+  sha.update(PSK_LABEL, sizeof(PSK_LABEL) - 1);
+  sha.update(secret, PUB_KEY_SIZE);
+  sha.finalizeHMAC(psk, PSK_SIZE, mixed, sizeof(mixed));
+  memcpy(out, mixed, sizeof(mixed));
+  memset(mixed, 0, sizeof(mixed));
+}
+
+void CryptoV2::pskCheck(const uint8_t psk[PSK_SIZE], uint8_t check[4]) {
+  SHA256 sha;
+  sha.update(CHECK_LABEL, sizeof(CHECK_LABEL) - 1);
+  sha.update(psk, PSK_SIZE);
+  sha.finalize(check, 4);
 }
 
 int CryptoV2::seal(const uint8_t* secret, uint8_t* dest, const uint8_t* src, int src_len, const uint8_t* ctx, int ctx_len) {

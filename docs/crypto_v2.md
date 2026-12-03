@@ -46,6 +46,8 @@ About 7 more bytes per message on average, which means slightly more airtime. Th
 - **Channel members can still read and impersonate each other.** Everyone in a channel shares one key, so any member can read every message and send under any name.
 - **Public and hashtag channels aren't private.** Their keys are known to anyone who knows the channel.
 - **Recorded messages can be read later if your key is stolen.** If someone records your messages and later gets hold of your radio's private key, they can read them.
+- **Recorded direct messages can be read later if the public-key maths is broken.** The secret two radios share comes from their public keys (X25519), which are broadcast. If that is ever broken, by a quantum computer or a better attack, recordings of your direct messages can be read. A [pre-shared key](contact_psk.md) for the contact closes this. Private channels with a random secret aren't affected.
+- **Adverts could be forged if the public-key maths is broken.** They are signed with Ed25519, which would fall with it.
 - **Recorded messages can be replayed.** A genuine message can be recorded and sent again later.
 - **Who is talking is still visible.** Which radios are talking, how often, and how long the messages are can still be seen.
 
@@ -98,7 +100,7 @@ K   = HMAC-SHA256(key = PRK, msg = "MeshCore AES-SIV v2 key" || 0x01)   ; HKDF-E
 ```
 
 `secret` is the same 32 bytes v1 uses as its HMAC key:
-- **Contacts:** the X25519 shared secret.
+- **Contacts:** the X25519 shared secret, or, for a contact with a [pre-shared key](contact_psk.md), that secret with the key mixed in.
 - **Channels:** the channel's `secret[32]`. A 16-byte PSK is followed by 16 zero bytes.
 
 The AES-SIV key is `K`. As RFC 5297 specifies, `K[0..15]` keys S2V (AES-CMAC) and `K[16..31]` keys AES-CTR. The v2 key is independent of the v1 key and of the v1 HMAC key.
@@ -232,6 +234,8 @@ The reply also says whether AES is running on hardware (`aes=hw`) or in software
 - **Sender authentication in channels.** The channel key only proves the sender knows the key. Any member can send as any name.
 - **Public and hashtag channels.** Their keys are known to everyone.
 - **Forward secrecy.** Contact secrets are static ECDH secrets. Anyone who obtains a private key can decrypt every message they recorded.
+- **Protection if X25519 or Ed25519 is broken.** Contact secrets are X25519 between two long-term identity keys whose public halves are broadcast, so recorded direct packets become readable. An optional [pre-shared key](contact_psk.md) per contact removes that dependency. Adverts are signed with Ed25519, and no post-quantum signature fits in a packet. Channel secrets are symmetric and not affected.
+- **AES-256.** The keys are AES-128.
 - **Metadata.**
   - Hashes, path and payload type stay visible.
   - Lengths are now exact, where v1 rounded them to 16 bytes.

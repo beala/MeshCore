@@ -43,6 +43,7 @@ public:
   uint8_t  charger_wake = 1;
 #endif
   uint32_t crypto_seq = 0;       // sequence number of the last saved encryption policy file
+  uint8_t crypto_psks = 0;       // how many contacts had a pre-shared key in that file
 #define MAX_FIND_ALLOW   8
 #define FIND_ALLOW_REC   (32 + 4)
   // contacts allowed to use 'find' on this radio: public key, then the newest request time
@@ -384,6 +385,7 @@ private:
       def("led_off", _parent->led_off);
       def("chg_wake", _parent->charger_wake);
       def("crypto_seq", _parent->crypto_seq);
+      def("crypto_psks", _parent->crypto_psks);
       def("auto_add", _parent->autoadd_config);    // bitmask for auto-add contacts config
       def("man_add", _parent->manual_add_contacts);
       def("tel_base", _parent->telemetry_mode_base);

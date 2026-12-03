@@ -94,6 +94,11 @@ protected:
 
   void bootstrapRTCfromContacts();
 
+  // every contact's secret is worked out again when next used (its pre-shared key changed)
+  void forgetSharedSecrets() {
+    for (int i = 0; i < num_contacts; i++) contacts[i].shared_secret_valid = false;
+  }
+
   void resetContacts() {
     memset((void*) contacts, 0, sizeof(contacts[0])*MAX_ANON_CONTACTS);   // set all to have type = ADV_TYPE_NONE(0)
     num_contacts = MAX_ANON_CONTACTS;  // seed the first contacts for anon requests

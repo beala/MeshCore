@@ -40,6 +40,18 @@ public:
 
   /** the 32-byte AES-SIV key derived from a 32-byte MeshCore secret (exposed for test vectors) */
   static void deriveKey(const uint8_t* secret, uint8_t key[32]);
+
+  static const int PSK_SIZE = 32;
+
+  /**
+   * A contact's secret with a pre-shared key mixed in (see docs/contact_psk.md):
+   *   out = HMAC-SHA256(key = psk, msg = "MeshCore contact PSK v1" || secret)
+   * Someone who works out the X25519 secret still needs the pre-shared key. out may be secret.
+   */
+  static void mixPsk(const uint8_t* secret, const uint8_t psk[PSK_SIZE], uint8_t out[32]);
+
+  /** 4 bytes both sides can compare to see they entered the same pre-shared key (doesn't reveal it) */
+  static void pskCheck(const uint8_t psk[PSK_SIZE], uint8_t check[4]);
 };
 
 }

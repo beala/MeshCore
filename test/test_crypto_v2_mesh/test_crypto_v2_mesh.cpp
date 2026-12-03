@@ -11,6 +11,7 @@
 #include "helpers/AdvertDataHelpers.cpp"
 #include "helpers/BaseChatMesh.cpp"
 #include "helpers/CryptoPolicyTable.h"
+#include "helpers/ContactPskTable.h"
 
 void StrHelper::strncpy(char* dest, const char* src, size_t buf_sz) {
   if (buf_sz == 0) return;
@@ -324,6 +325,123 @@ static std::vector<uint8_t> raw(const mesh::Packet* p) {
   uint8_t buf[MAX_TRANS_UNIT];
   int n = p->writeTo(buf);
   return std::vector<uint8_t>(buf, buf + n);
+}
+
+// --- pre-shared keys (docs/contact_psk.md) ---
+// Both nodes are in one process, so one table stands in for each radio's own: the entry for
+// Bob's public key is the key on Alice's radio, and the other way round.
+static ContactPskTable test_psks;
+static void testMixer(const uint8_t* pub_key, uint8_t, uint8_t* secret) {
+  const uint8_t* psk = test_psks.get(pub_key);
+  if (psk) mesh::CryptoV2::mixPsk(secret, psk, secret);
+}
+
+struct PskPair : Pair {
+  uint8_t psk[32];
+  void SetUp() override {
+    Pair::SetUp();
+    memset(psk, 0x5a, sizeof(psk));
+    test_psks.clear();
+    ContactInfo::secretMixer() = testMixer;
+  }
+  void TearDown() override {
+    ContactInfo::secretMixer() = NULL;
+    test_psks.clear();
+  }
+  ContactInfo* contact(NodeFx& on, NodeFx& of) { return on.node.lookupContactByPubKey(of.node.self_id.pub_key, PUB_KEY_SIZE); }
+  // as the firmware's 'set psk' does: the key, the secret worked out again, and v2only for it
+  void setPsk(NodeFx& on, NodeFx& of, const uint8_t* key) {
+    ContactInfo* c = contact(on, of);
+    ASSERT_NE(nullptr, c);
+    ASSERT_TRUE(test_psks.set(of.node.self_id.pub_key, key));
+    c->shared_secret_valid = false;
+    ASSERT_TRUE(on.node.policies.set(c->getSharedSecret(on.node.self_id), CRYPTO_POLICY_V2_ONLY));
+  }
+  mesh::Packet* send(const char* text) {
+    uint32_t ack, timeout;
+    size_t before = alice.mgr.sent.size();
+    alice.node.sendMessage(*contact(alice, bob), 1700000500, 0, text, ack, timeout);
+    if (alice.mgr.sent.size() != before + 1) return nullptr;
+    return alice.mgr.sent.back();   // owned by the packet manager
+  }
+};
+
+TEST_F(PskPair, DeliveredWhenBothHaveTheKey) {
+  setPsk(alice, bob, psk);
+  setPsk(bob, alice, psk);
+  mesh::Packet* p = send("quantum-safe hello");
+  ASSERT_NE(nullptr, p);
+  EXPECT_FALSE(mesh::CryptoV2::isLegacyEnvelope(envLen(p)));
+  bob.node.onRecvPacket(p);
+  ASSERT_EQ(1u, bob.node.messages.size());
+  EXPECT_EQ("quantum-safe hello", bob.node.messages[0]);
+}
+
+TEST_F(PskPair, TheX25519SecretAloneDoesNotOpenIt) {
+  setPsk(alice, bob, psk);
+  mesh::Packet* p = send("for Bob only");
+  ASSERT_NE(nullptr, p);
+  // someone who has worked out the X25519 secret (a2b), but not the pre-shared key
+  uint8_t ctx[3] = { PAYLOAD_TYPE_TXT_MSG, p->payload[0], p->payload[1] }, out[MAX_PACKET_PAYLOAD];
+  EXPECT_EQ(0, mesh::CryptoV2::open(a2b, out, &p->payload[2], envLen(p), ctx, sizeof(ctx)));
+  uint8_t mixed[32];
+  mesh::CryptoV2::mixPsk(a2b, psk, mixed);
+  EXPECT_EQ(5 + 12, mesh::CryptoV2::open(mixed, out, &p->payload[2], envLen(p), ctx, sizeof(ctx)));
+}
+
+TEST_F(PskPair, NotDeliveredUnlessBothHaveTheSameKey) {
+  setPsk(alice, bob, psk);
+  mesh::Packet* p = send("one side only");
+  ASSERT_NE(nullptr, p);
+  bob.node.onRecvPacket(p);            // Bob has no key yet
+  EXPECT_EQ(0u, bob.node.messages.size());
+  EXPECT_EQ(0, bob.node.upgrades);     // and isn't moved to v2 by a packet he couldn't open
+
+  uint8_t wrong[32];
+  memset(wrong, 0x5b, sizeof(wrong));
+  setPsk(bob, alice, wrong);
+  bob.node.onRecvPacket(p);
+  EXPECT_EQ(0u, bob.node.messages.size());
+
+  setPsk(bob, alice, psk);
+  bob.node.onRecvPacket(p);
+  EXPECT_EQ(1u, bob.node.messages.size());
+}
+
+TEST_F(PskPair, WithAKeyMessagesUnderTheX25519SecretAreRefused) {
+  setPsk(bob, alice, psk);             // Bob has the key, Alice sends without it
+  alice.node.policies.set(a2b, CRYPTO_POLICY_V2);
+  mesh::Packet* v2 = dm("no key, v2");
+  mesh::Packet* v1 = (alice.node.policies.set(a2b, CRYPTO_POLICY_LEGACY), dm("no key, v1"));
+  ASSERT_NE(nullptr, v2);
+  ASSERT_NE(nullptr, v1);
+  deliver(v2);
+  deliver(v1);
+  EXPECT_EQ(0u, bob.node.messages.size());
+}
+
+TEST(ContactPskTable, SetReplaceRemoveAndFull) {
+  ContactPskTable t;
+  uint8_t pub[PUB_KEY_SIZE] = {0}, key[32];
+  for (int i = 0; i < MAX_CONTACT_PSKS; i++) {
+    pub[0] = i + 1;
+    memset(key, i, sizeof(key));
+    ASSERT_TRUE(t.set(pub, key));
+  }
+  pub[0] = 200;
+  EXPECT_FALSE(t.set(pub, key));       // full
+  EXPECT_EQ(nullptr, t.get(pub));
+  pub[0] = 3;
+  memset(key, 0xee, sizeof(key));
+  EXPECT_TRUE(t.set(pub, key));        // replacing needs no room
+  EXPECT_EQ(MAX_CONTACT_PSKS, t.count());
+  EXPECT_EQ(0, memcmp(key, t.get(pub), sizeof(key)));
+  t.remove(pub);
+  EXPECT_EQ(nullptr, t.get(pub));
+  EXPECT_EQ(MAX_CONTACT_PSKS - 1, t.count());
+  pub[0] = 1;
+  memset(key, 0, sizeof(key));
+  EXPECT_EQ(0, memcmp(key, t.get(pub), sizeof(key)));   // the others are untouched
 }
 
 TEST_F(Pair, LegacyFormOfDmIsWhatAV1SenderSends) {

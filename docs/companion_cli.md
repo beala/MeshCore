@@ -990,6 +990,30 @@ Repeaters and room servers with v2 firmware accept v2 requests but still reply i
 
 ---
 
+#### View or set a contact's pre-shared key
+**Usage:**
+- `get psk`
+- `get psk <contact>`
+- `set psk new <contact>`
+- `set psk <key> <contact>`
+- `set psk none <contact>`
+
+**Parameters:**
+- `key`: 64 hex characters (32 bytes), as shown by `set psk new` on the other radio
+- `contact`: the contact's exact name (not case-sensitive), or the start of its public key in hex (at least 4 characters)
+
+**Default:** none
+
+**Note:** A pre-shared key keeps direct messages with that contact private even if X25519 is broken later. See [contact_psk.md](contact_psk.md) for what it does and doesn't protect.
+
+`set psk new` makes a random key and shows it once, with a check value. Enter the key on the other radio with `set psk <key> <contact>`, and compare the check values. Until both radios have the key, messages between them aren't delivered. The contact is put on `v2only` and stays there while it has a key.
+
+`get psk` lists the contacts that have a key. A key is kept when its contact is removed, and shows as the start of the public key with "(not a contact)"; `set psk none` with those hex characters removes it.
+
+Chat contacts only, up to 16, and only on the device itself (the app or USB), not by a remote admin.
+
+---
+
 #### Time v2 decryption on this radio
 **Usage:**
 - `get crypto.bench`
@@ -1010,3 +1034,5 @@ Repeaters and room servers with v2 firmware accept v2 requests but still reply i
 - `set crypto.recover`
 
 **Note:** Policies are saved to two alternating files with checksums, and prefs record which save is the newest. If the newest save can't be loaded at boot (corrupt or missing), the device doesn't fall back to accepting v1: it treats every contact and channel as `v2only`, and `get crypto` shows a warning. `set crypto.recover` accepts whatever policies did load (an older save, or none), so check your `v2only` contacts and channels afterwards. Only works on the device itself.
+
+If the lost save held pre-shared keys, chat contacts can't be messaged at all until `set crypto.recover`, because the radio can't tell which of them had a key. Set the keys again afterwards.

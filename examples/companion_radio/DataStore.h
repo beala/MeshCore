@@ -5,6 +5,7 @@
 #include <helpers/ChannelDetails.h>
 #include <helpers/CompanionNodePrefs.h>
 #include <helpers/CryptoPolicyTable.h>
+#include <helpers/ContactPskTable.h>
 
 class DataStoreHost {
 public:
@@ -40,8 +41,8 @@ public:
   void saveContacts(DataStoreHost* host, bool (*filter)(const ContactInfo& c) = NULL);
   void loadChannels(DataStoreHost* host);
   void saveChannels(DataStoreHost* host);
-  bool loadCryptoPolicies(CryptoPolicyTable& table, uint32_t& seq);
-  bool saveCryptoPolicies(const CryptoPolicyTable& table, uint32_t seq);
+  bool loadCryptoPolicies(CryptoPolicyTable& table, ContactPskTable& psks, uint32_t& seq);
+  bool saveCryptoPolicies(const CryptoPolicyTable& table, const ContactPskTable& psks, uint32_t seq);
   void migrateToSecondaryFS();
   uint8_t getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]);
   bool putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], uint8_t len);
@@ -59,6 +60,6 @@ public:
 
 private:
   bool checkCryptoPolicyFile(const char* filename, uint32_t& seq);
-  bool readCryptoPolicyFile(const char* filename, CryptoPolicyTable* table, uint32_t& seq);
+  bool readCryptoPolicyFile(const char* filename, CryptoPolicyTable* table, ContactPskTable* psks, uint32_t& seq);
   FILESYSTEM* _getContactsChannelsFS() const { if (_fsExtra) return _fsExtra; return _fs;};
 };

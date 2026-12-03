@@ -192,6 +192,13 @@ protected:
   void upgradeCryptoToV2(const uint8_t* secret);
   bool saveCryptoPolicies();
   bool setCryptoPolicy(const uint8_t* secret, uint8_t policy, char* reply);
+  // pre-shared keys for contacts (docs/contact_psk.md)
+  static void mixContactSecret(const uint8_t* pub_key, uint8_t type, uint8_t* secret);
+  bool pskKeysLost() const { return _crypto_lost && _prefs.crypto_psks > 0; }
+  bool setContactCryptoPolicy(ContactInfo& c, uint8_t policy, char* reply);
+  bool setContactPsk(ContactInfo& c, const uint8_t* psk, char* reply);
+  void contactCryptoStatus(const ContactInfo& c, char* reply);
+  bool handlePskCommand(const char* command, char* reply);
   ContactInfo* findContactForCLI(const char* arg);
   int findChannelForCLI(const char* arg, ChannelDetails& ch);
   void contactNotFound(const char* name, const char* mode, char* reply);
@@ -291,6 +298,8 @@ private:
   DataStore* _store;
   NodePrefs _prefs;
   CryptoPolicyTable crypto_policies;
+  ContactPskTable contact_psks;
+  uint8_t _psk_lost_key[mesh::CryptoV2::PSK_SIZE];   // random each boot: stands in for keys that were lost
   uint32_t _crypto_seq = 0;      // seq of the policy file loaded / last saved
   bool _crypto_lost = false;     // the newest saved policies couldn't be loaded
   bool _cli_remote = false;      // handleCommand() is running for a remote admin
