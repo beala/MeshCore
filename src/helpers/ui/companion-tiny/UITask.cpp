@@ -2,6 +2,7 @@
 #include <helpers/TxtDataHelpers.h>
 #include "target.h"
 #include "u8g2_icons.h"
+#include <helpers/MillisDeadline.h>
 
 #ifdef ENABLE_WIFI_INTERFACE
   #include <WiFi.h>
@@ -44,7 +45,7 @@ public:
     const char *dash = strchr(ver, '-');
 
     int len = dash ? dash - ver : strlen(ver);
-    if (len >= sizeof(_version_info)) len = sizeof(_version_info) - 1;
+    if (len >= (int)sizeof(_version_info)) len = sizeof(_version_info) - 1;
     memcpy(_version_info, ver, len);
     _version_info[len] = 0;
 
@@ -55,10 +56,9 @@ public:
   }
 
   int render(DisplayDriver& display) override {
-    if (millis() < version_after) {
+    if (millisPendingOrClear(version_after)) {
     // meshcore logo
     display.setColor(UIColor::corp_blue);
-    int logoWidth = 72;
     display.drawXbm(0, 0, meshcore_logo, 72, 36);
     } else {
 
@@ -82,7 +82,7 @@ public:
   }
 
   void poll() override {
-    if (millis() >= dismiss_after) {
+    if (millisDue(dismiss_after)) {
       _task->gotoHomeScreen();
     }
   }
@@ -126,7 +126,7 @@ class HomeScreen : public UIScreen {
   int next_sensors_refresh = 0;
 
   void refresh_sensors() {
-    if (millis() > next_sensors_refresh) {
+    if (millisDue(next_sensors_refresh)) {
       sensors_lpp.reset();
       sensors_nb = 0;
       sensors_lpp.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
@@ -206,7 +206,7 @@ public:
       } else if (_task->getBLEPin() != 0) { // BT pin
         display.setColor(UIColor::warning_txt);
         display.setTextSize(2);
-        sprintf(tmp, "Pin:%d", _task->getBLEPin());
+        sprintf(tmp, "Pin:%lu", (unsigned long)_task->getBLEPin());
         display.drawTextCentered(display.width() / 2, display.height()-8, tmp);
       }
     } else if (_page == HomePage::RECENT) {
@@ -292,7 +292,7 @@ public:
         if (!gps_state || !nmea->isValid()) {
             strcpy(buf, "no fix");
         } else {
-            sprintf(buf, "%d sat", nmea->satellitesCount());
+            sprintf(buf, "%ld sat", (long)nmea->satellitesCount());
         }
         display.setColor(UIColor::primary_txt);
         display.drawTextRightAlign(display.width()-1, y, buf);
@@ -549,7 +549,7 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
     }
     if (_display->isOn()) {
     _auto_off = millis() + AUTO_OFF_MILLIS;  // extend the auto-off timer
-    _next_refresh = 100;  // trigger refresh
+    _next_refresh = millis();  // trigger refresh
     }
   }
   if (!hasConnection()) {
@@ -564,7 +564,7 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
     }
     if (_display->isOn()) {
     _auto_off = millis() + AUTO_OFF_MILLIS;  // extend the auto-off timer
-    _next_refresh = 100;  // trigger refresh
+    _next_refresh = millis();  // trigger refresh
     }
   }
   if (!hasConnection()) {
@@ -581,8 +581,8 @@ void UITask::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path
 
 void UITask::userLedHandler() {
 #ifdef PIN_STATUS_LED
-  int cur_time = millis();
-  if (cur_time > next_led_change) {
+  uint32_t cur_time = millis();
+  if (millisDueAt(cur_time, next_led_change)) {
     if (led_state == 0) {
       led_state = 1;
       if (_msgcount > 0) {
@@ -602,7 +602,7 @@ void UITask::userLedHandler() {
 
 void UITask::setCurrScreen(UIScreen* c) {
   curr = c;
-  _next_refresh = 100;
+  _next_refresh = millis();
 }
 
 /*
@@ -698,7 +698,7 @@ void UITask::loop() {
   }
 #endif
 #if defined(BACKLIGHT_BTN)
-  if (millis() > next_backlight_btn_check) {
+  if (millisDue(next_backlight_btn_check)) {
     bool touch_state = digitalRead(PIN_BUTTON2);
 #if defined(DISP_BACKLIGHT)
     digitalWrite(DISP_BACKLIGHT, !touch_state);
@@ -721,7 +721,7 @@ void UITask::loop() {
   if (c != 0 && curr) {
     curr->handleInput(c);
     _auto_off = millis() + AUTO_OFF_MILLIS;   // extend auto-off timer
-    _next_refresh = 100;  // trigger refresh
+    _next_refresh = millis();  // trigger refresh
   }
 
   userLedHandler();
@@ -760,7 +760,7 @@ void UITask::loop() {
         isBluetoothEnabled());
 
     bool status_dirty = _statusBar.needsRedraw();
-    bool content_dirty = (millis() >= _next_refresh && curr);
+    bool content_dirty = (millisDue(_next_refresh) && curr);
 
     if (status_dirty || content_dirty) {
       _display->startFrame();
@@ -773,7 +773,7 @@ void UITask::loop() {
         }
       }
 
-      if (millis() < _alert_expiry) {  // render alert popup
+      if (millisPendingOrClear(_alert_expiry)) {  // render alert popup
         _display->setTextSize(1);
         int y = _display->height() / 3;
         int p = _display->height() / 32;
@@ -797,7 +797,7 @@ void UITask::loop() {
       _auto_off = millis() + AUTO_OFF_MILLIS;
     }
 #endif
-    if (millis() > _auto_off) {
+    if (millisDue(_auto_off)) {
       _display->turnOff();
     }
 #endif
@@ -808,7 +808,7 @@ void UITask::loop() {
 #endif
 
 #ifdef AUTO_SHUTDOWN_MILLIVOLTS
-  if (millis() > next_batt_chck) {
+  if (millisDue(next_batt_chck)) {
     _cached_batt_mv = getBattMilliVolts();
     if (_cached_batt_mv > 0 && _cached_batt_mv < AUTO_SHUTDOWN_MILLIVOLTS) {
       if(!board.isExternalPowered()) {
@@ -827,7 +827,7 @@ void UITask::loop() {
     next_batt_chck = millis() + 8000;
   }
 #else
-  if (_display != NULL && _display->isOn() && millis() >= next_batt_chck) {
+  if (_display != NULL && _display->isOn() && millisDue(next_batt_chck)) {
     _cached_batt_mv = getBattMilliVolts();
     next_batt_chck = millis() + 8000;
   }

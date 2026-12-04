@@ -5,6 +5,7 @@ static inline void randomSeed(long) { }                   // Arduino's, for the 
 static inline long random(long lo, long hi) { return lo + (hi - lo) / 2; }
 #include <helpers/ArduinoHelpers.h>
 #include <helpers/TickMillis.h>
+#include <helpers/MillisDeadline.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -552,6 +553,90 @@ TEST(TickMillis, ClockKeepsTimeAcrossTheTickWrap) {
     old.tick();
   }
   EXPECT_EQ(1796224000u + 7200u + 100663u, old.getCurrentTime());   // 27.96 hours ahead
+}
+
+// ---- deadlines on the millis() clock: right through its wrap at 49.7 days ----
+
+TEST(MillisDeadline, PendingUntilReachedThenDue) {
+  g_mock_millis = 500000;
+  uint32_t at = g_mock_millis + 15000;
+  EXPECT_TRUE(millisPending(at));
+  EXPECT_FALSE(millisDue(at));
+  g_mock_millis += 14999;
+  EXPECT_TRUE(millisPending(at));
+  g_mock_millis += 1;                 // reached: as `now >= deadline`
+  EXPECT_TRUE(millisDue(at));
+  g_mock_millis += 1;
+  EXPECT_TRUE(millisDue(at));
+  EXPECT_TRUE(millisDue(g_mock_millis));       // "do it now"
+  EXPECT_TRUE(millisDue(0));                   // never set
+  EXPECT_FALSE(millisPending(0));
+}
+
+TEST(MillisDeadline, WorksAcrossTheWrap) {
+  g_mock_millis = 0xFFFFFFFFu - 4000;          // 4 s before millis() wraps
+  uint32_t at = g_mock_millis + 15000;         // a small number after the wrap
+  ASSERT_LT(at, 20000u);
+  EXPECT_TRUE(millisPending(at));              // the plain `now >= deadline` said due here
+  g_mock_millis += 5000;                       // wrapped
+  EXPECT_TRUE(millisPending(at));
+  g_mock_millis += 10000;
+  EXPECT_TRUE(millisDue(at));
+
+  // a deadline set before the wrap and reached before it, looked at after: still due.
+  // The plain comparison said "not yet" for the next 49 days.
+  g_mock_millis = 0xFFFFFFFFu - 60000;
+  uint32_t old = g_mock_millis + 1000;
+  g_mock_millis += 120000;                     // wrapped
+  EXPECT_TRUE(millisDue(old));
+  EXPECT_FALSE(millisPending(old));
+}
+
+TEST(MillisDeadline, ALongStaleDeadlineStaysDue) {
+  g_mock_millis = 1000000;
+  uint32_t at = g_mock_millis + 5000;          // an alert's end, say
+  for (int day = 1; day <= 48; day++) {        // never looked at again for 48 days
+    g_mock_millis += 86400000u;
+    ASSERT_TRUE(millisDue(at)) << "day " << day;
+  }
+}
+
+TEST(MillisDeadline, NoneAndClearedDeadlinesNeverComeRound) {
+  // a deadline never set: not "to come" at any point in the 49.7 days
+  for (uint64_t t = 0; t < (1ull << 32); t += 3600000u) {
+    g_mock_millis = (uint32_t)t;
+    ASSERT_FALSE(millisPending(0)) << t;
+  }
+  // an alert's end, checked every pass while it shows, is forgotten once passed
+  g_mock_millis = 1000000;
+  unsigned long expiry = g_mock_millis + 5000;
+  EXPECT_TRUE(millisPendingOrClear(expiry));
+  g_mock_millis += 5000;
+  EXPECT_FALSE(millisPendingOrClear(expiry));
+  EXPECT_EQ(0ul, expiry);
+  for (uint64_t t = 0; t < (1ull << 32); t += 3600000u) {
+    g_mock_millis = 1005000u + (uint32_t)t;
+    ASSERT_FALSE(millisPendingOrClear(expiry)) << t;
+  }
+  // "within 5 s of": true for 5 s, across the wrap too
+  g_mock_millis = 0xFFFFFFFFu - 1000;
+  uint32_t since = g_mock_millis;
+  EXPECT_TRUE(millisWithin(since, 5000));
+  g_mock_millis += 4999;
+  EXPECT_TRUE(millisWithin(since, 5000));
+  g_mock_millis += 1;
+  EXPECT_FALSE(millisWithin(since, 5000));
+}
+
+TEST(MillisDeadline, UserDelaysStayInsideTheDay) {
+  g_mock_millis = 777;
+  EXPECT_EQ(777u + 15000u, millisAhead(15000));
+  uint32_t far = millisAhead(100000u * 1000u);  // 27.8 hours asked for
+  EXPECT_TRUE(millisPending(far));              // not "due at once"
+  g_mock_millis += MILLIS_DEADLINE_MAX_AHEAD - 2;
+  EXPECT_TRUE(millisPending(far));
+  g_mock_millis += 2;
+  EXPECT_TRUE(millisDue(far));
 }
 
 int main(int argc, char **argv) {

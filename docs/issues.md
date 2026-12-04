@@ -15,7 +15,7 @@ Current and time figures are estimates from datasheets or arithmetic, none measu
 **Origin.** *fork* means the code is only in this fork. *upstream* means the same code is on `origin/dev`.
 
 Numbers are kept when an entry is
-removed, so they stay as they were in the audit (1, 2, 11 and 12 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
+removed, so they stay as they were in the audit (1, 2, 11, 12 and 25 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
 
 ## Fork code, on by default
 
@@ -265,15 +265,6 @@ These compound, so they are best fixed together.
 - **Cost:** no light sleep for 25 days at a time on solar repeaters.
 - **Fix idea:** a one-way flag set at 120 s.
 
-### 25. ESP32 Bluetooth stops sending to the app after the 49.7-day wrap
-
-- **Where:** `src/helpers/esp32/SerialBLEInterface.cpp:228`, `:233`, `:271`, `:296`. Upstream (the fork
-  copied the pattern at 296). Checked.
-- **What happens:** the checks read `millis() >= _last_write + 60`. After the wrap they stay false until
-  `millis()` climbs back, up to 49 days. `isWriteBusy()` stays true, which also stalls the contacts
-  iterator and the console.
-- **Fix idea:** `(long)(millis() - _last_write) >= 60`.
-
 ## Storage and radio
 
 ### 26. Saves delete the file before writing the new one
@@ -472,8 +463,6 @@ Additions to "Companions wear out their flash saving contacts" in [ideas.md](ide
   (`MyMesh.h:342-349`, `BaseChatMesh.cpp:936-949`).
 - **GPS can step the clock back** (no build sets `GPS_GUARD`); rate limits, telemetry passes and room
   pushes then stall until real time catches up. Suspected.
-- **UI timers:** `companion-new/UITask.cpp:972` keeps `millis()` in an `int`; `BaseUITask`'s auto-off
-  isn't wrap-safe.
 - **`stats-core` uptime** wraps at 49.7 days (`StatsFormatHelper.h:15`).
 - **RX8130CE:** the lost-power flag is cleared at boot without being checked.
 - **CC310 return codes ignored** in `src/Utils.cpp` encrypt and decrypt.

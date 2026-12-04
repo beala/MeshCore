@@ -2,6 +2,7 @@
 #include "target.h"
 #include <Arduino.h>
 #include <helpers/CommonCLI.h>
+#include <helpers/MillisDeadline.h>
 
 #ifndef USER_BTN_PRESSED
 #define USER_BTN_PRESSED LOW
@@ -60,7 +61,7 @@ void UITask::begin(NodePrefs* node_prefs, const char* build_date, const char* fi
 
 long UITask::renderCurrScreen() {
   char tmp[80];
-  if (millis() < _started_at + BOOT_SCREEN_MILLIS) { // boot screen
+  if (millisWithin(_started_at, BOOT_SCREEN_MILLIS)) { // boot screen
     // meshcore logo
     _display->setColor(UIColor::corp_blue);
     int logoWidth = 128;
@@ -139,7 +140,7 @@ void UITask::loop() {
     delay(1000);
     digitalWrite(LED_PIN, !LED_STATE_ON); // off LED
 #endif
-    if (millis() > _powering_off_at) {
+    if (millisDue(_powering_off_at)) {
       _board->powerOff();  // should not return
     }
   }

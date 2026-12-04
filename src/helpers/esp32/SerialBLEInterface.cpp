@@ -1,5 +1,6 @@
 #include "SerialBLEInterface.h"
 #include "esp_mac.h"
+#include <helpers/MillisDeadline.h>
 
 // See the following for generating UUIDs:
 // https://www.uuidgenerator.net/
@@ -225,12 +226,12 @@ size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
 #define  BLE_WRITE_MIN_INTERVAL   60
 
 bool SerialBLEInterface::isWriteBusy() const {
-  return millis() < _last_write + BLE_WRITE_MIN_INTERVAL;   // still too soon to start another write?
+  return millisWithin(_last_write, BLE_WRITE_MIN_INTERVAL);   // still too soon to start another write?
 }
 
 size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
   if (send_queue_len > 0   // first, check send queue
-    && millis() >= _last_write + BLE_WRITE_MIN_INTERVAL    // space the writes apart
+    && !millisWithin(_last_write, BLE_WRITE_MIN_INTERVAL)    // space the writes apart
   ) {
     _last_write = millis();
     pTxCharacteristic->setValue(send_queue[0].buf, send_queue[0].len);
@@ -268,7 +269,7 @@ size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
     oldDeviceConnected = deviceConnected;
   }
 
-  if (adv_restart_time && millis() >= adv_restart_time) {
+  if (adv_restart_time && millisDue(adv_restart_time)) {
     if (_isEnabled) {   // also while connected: see onConnect
       BLE_DEBUG_PRINTLN("SerialBLEInterface -> re-starting advertising");
       pServer->getAdvertising()->start();  // re-Start advertising
@@ -293,7 +294,7 @@ size_t SerialBLEInterface::writeSideFrame(const uint8_t src[], size_t len) {
 }
 
 size_t SerialBLEInterface::checkRecvSideFrame(uint8_t dest[]) {
-  if (side_send_len > 0 && millis() >= _last_write + BLE_WRITE_MIN_INTERVAL) {   // shares the spacing with the UART service
+  if (side_send_len > 0 && !millisWithin(_last_write, BLE_WRITE_MIN_INTERVAL)) {   // shares the spacing with the UART service
     if (!deviceConnected) {
       side_send_len = 0;
     } else {

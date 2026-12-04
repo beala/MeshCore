@@ -36,6 +36,7 @@
 #define CTL_TYPE_NODE_DISCOVER_RESP     0x90
 
 #include "icons.h"
+#include <helpers/MillisDeadline.h>
 
 class SplashScreen : public UIScreen {
   UITask* _task;
@@ -86,7 +87,7 @@ public:
   }
 
   void poll() override {
-    if (millis() >= dismiss_after) {
+    if (millisDue(dismiss_after)) {
       _task->gotoHomeScreen();
     }
   }
@@ -232,7 +233,7 @@ class HomeScreen : public UIScreen {
   unsigned long next_sensors_refresh = 0;
 
   void refresh_sensors() {
-    if (millis() > next_sensors_refresh) {
+    if (millisDue(next_sensors_refresh)) {
       sensors_lpp.reset();
       sensors_nb = 0;
       sensors_lpp.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);
@@ -617,7 +618,7 @@ public:
         display.setCursor(display.width() - snr_width - 1, y);
         display.print(snr_s);
       }
-      if (millis() < discovery_req_time + 5000) {
+      if (millisWithin(discovery_req_time, 5000)) {
         return 1000; // more frequent updates just after req
       } else if (count < DISCOVERED_NODES_TABLE_SIZE -1) { // show only 5 sec after last disc
         y = 10 + 11 * DISCOVERED_NODES_TABLE_SIZE;
@@ -700,7 +701,7 @@ public:
 #endif
 #if UI_DISCOVER_SCREEN
     if (c == KEY_ENTER && _page == HomePage::DISCOVERY) {
-      if (millis() > discovery_req_time + 5000) { // rate limiter
+      if (!millisWithin(discovery_req_time, 5000)) { // rate limiter
         sendDiscoverRequest();
       }
       return true;
@@ -831,8 +832,8 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
 #endif
 
   _node_prefs = node_prefs;
-  _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
-  _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
+  _auto_off = millisAhead(_node_prefs->ui_auto_off_delay * 1000);
+  _backlight_off = millisAhead(_node_prefs->ui_backlight_delay * 1000);
 
   if (_display != NULL) {
     _display->turnOn(_node_prefs->ui_max_partial);
@@ -904,10 +905,10 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
       _display->turnOn(_node_prefs->ui_max_partial);
     }
     if (_display->isOn()) {
-      _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;  // extend the auto-off timer
-      _next_refresh = 100;  // trigger refresh
+      _auto_off = millisAhead(_node_prefs->ui_auto_off_delay * 1000);  // extend the auto-off timer
+      _next_refresh = millis();  // trigger refresh
       if (_node_prefs->ui_backlight_on_msgs) {
-        _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
+        _backlight_off = millisAhead(_node_prefs->ui_backlight_delay * 1000);
       }
     }
   }
@@ -927,8 +928,8 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
       _display->turnOn(_node_prefs->ui_max_partial);
     }
     if (_display->isOn()) {
-    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;  // extend the auto-off timer
-    _next_refresh = 100;  // trigger refresh
+    _auto_off = millisAhead(_node_prefs->ui_auto_off_delay * 1000);  // extend the auto-off timer
+    _next_refresh = millis();  // trigger refresh
     }
   }
 
@@ -969,8 +970,8 @@ void UITask::userLedHandler() {
     }
     return;
   }
-  int cur_time = millis();
-  if (cur_time > next_led_change) {
+  uint32_t cur_time = millis();
+  if (millisDueAt(cur_time, next_led_change)) {
     if (led_state == 0) {
       led_state = 1;
       if (_msgcount > 0) {
@@ -990,7 +991,7 @@ void UITask::userLedHandler() {
 
 void UITask::setCurrScreen(UIScreen* c) {
   curr = c;
-  _next_refresh = 100;
+  _next_refresh = millis();
 }
 
 /*
@@ -1128,14 +1129,14 @@ void UITask::loop() {
 #endif
 #if defined(DISP_BACKLIGHT) || defined(EXP_PIN_BACKLIGHT)
 #if defined(BACKLIGHT_BTN)
-  if (millis() > next_backlight_btn_check) {
+  if (millisDue(next_backlight_btn_check)) {
     if (backlight_btn.isPressed()) {
       if (!_display->isOn()) {
         _display->turnOn(_node_prefs->ui_max_partial);
         _next_refresh = 0;
       }
-      _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
-      _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000; // extend auto_off for backlight
+      _auto_off = millisAhead(_node_prefs->ui_auto_off_delay * 1000);   // extend auto-off timer
+      _backlight_off = millisAhead(_node_prefs->ui_backlight_delay * 1000); // extend auto_off for backlight
     }
     next_backlight_btn_check = millis() + 100;
   }
@@ -1159,7 +1160,7 @@ void UITask::loop() {
       backlight_state = backlight_btn.isPressed();
     #endif
   } else {
-    backlight_state = (millis() < _backlight_off);
+    backlight_state = millisPendingOrClear(_backlight_off);
   }
 
 #if defined(DISP_BACKLIGHT)
@@ -1171,8 +1172,8 @@ void UITask::loop() {
 
   if (c != 0 && curr) {
     curr->handleInput(c);
-    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
-    _next_refresh = 100;  // trigger refresh
+    _auto_off = millisAhead(_node_prefs->ui_auto_off_delay * 1000);   // extend auto-off timer
+    _next_refresh = millis();  // trigger refresh
   }
 
   userLedHandler();
@@ -1203,10 +1204,10 @@ void UITask::loop() {
   if (curr) curr->poll();
 
   if (_display != NULL && _display->isOn()) {
-    if (millis() >= _next_refresh && curr) {
+    if (millisDue(_next_refresh) && curr) {
       _display->startFrame();
       int delay_millis = curr->render(*_display);
-      if (millis() < _alert_expiry) {  // render alert popup
+      if (millisPendingOrClear(_alert_expiry)) {  // render alert popup
         _display->setTextSize(1);
         int y = _display->height() / 3;
         int p = _display->height() / 32;
@@ -1228,10 +1229,10 @@ void UITask::loop() {
       // because OLED panels burn in quickly; only enable for LCD targets or
       // where the display is replaceable.
       if (board.isExternalPowered()) {
-        _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
+        _auto_off = millisAhead(_node_prefs->ui_auto_off_delay * 1000);
       }
 #endif
-      if (millis() > _auto_off) {
+      if (millisDue(_auto_off)) {
         if (_node_prefs->ui_auto_off_blank &&
               !(_node_prefs->ui_auto_off_keep_msgs 
                           && curr == msg_preview)) { 
@@ -1249,7 +1250,7 @@ void UITask::loop() {
 #endif
 
 #ifdef AUTO_SHUTDOWN_MILLIVOLTS
-  if (millis() > next_batt_chck) {
+  if (millisDue(next_batt_chck)) {
     uint16_t milliVolts = getBattMilliVolts();
     if (milliVolts > 0 && milliVolts < AUTO_SHUTDOWN_MILLIVOLTS) {
       if(!board.isExternalPowered()) {
@@ -1276,9 +1277,9 @@ char UITask::checkDisplayOn(char c) {
       _display->turnOn(_node_prefs->ui_max_partial);   // turn display on and consume event
       c = 0;
     }
-    _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;   // extend auto-off timer
+    _auto_off = millisAhead(_node_prefs->ui_auto_off_delay * 1000);   // extend auto-off timer
     if (_node_prefs->ui_backlight_on_keys) {
-      _backlight_off = millis() + _node_prefs->ui_backlight_delay * 1000;
+      _backlight_off = millisAhead(_node_prefs->ui_backlight_delay * 1000);
     }
     _next_refresh = 0;  // trigger refresh
   }
@@ -1326,7 +1327,7 @@ int UITask::handleLocked(int ev, char key) {
   if (ev == BUTTON_EVENT_LONG_PRESS && millis() - ui_started_at < 8000) return ev;  // keep CLI/rescue
 
   if (_display != NULL && _display->isOn()) {   // if screen is off, leave it off
-    if (key == KEY_ENTER && ev == BUTTON_EVENT_CLICK && millis() < _unlock_until) {
+    if (key == KEY_ENTER && ev == BUTTON_EVENT_CLICK && millisPendingOrClear(_unlock_until)) {
       lockButtons(false);
     } else {
       checkDisplayOn(0);

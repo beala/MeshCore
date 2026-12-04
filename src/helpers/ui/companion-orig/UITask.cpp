@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <helpers/TxtDataHelpers.h>
 #include "target.h"
+#include <helpers/MillisDeadline.h>
 
 #ifndef AUTO_OFF_MILLIS
   #define AUTO_OFF_MILLIS     15000   // 15 seconds
@@ -427,7 +428,7 @@ void UITask::userLedHandler() {
   prev_msgcount = _msgcount;
 
   if (flourish_active) {
-    if (cur_time < flourish_until) {
+    if (millisPendingAt(cur_time, flourish_until)) {
       statusLedWheel((cur_time % 1200) * 255 / 1200);
       return;
     }
@@ -437,7 +438,7 @@ void UITask::userLedHandler() {
     next_change = cur_time;
   }
 
-  if (cur_time > next_batt_check) {   // battery reads are not free, keep them rare
+  if (millisDueAt(cur_time, next_batt_check)) {   // battery reads are not free, keep them rare
     low_batt = _board->getBattMilliVolts() < LOW_BATT_MILLIVOLTS;
     next_batt_check = cur_time + 60000;
   }
@@ -447,7 +448,7 @@ void UITask::userLedHandler() {
   // so the unread indication is never masked)
   static unsigned long next_pwr_check = 0;
   static bool ext_powered = false, ext_charging = false;
-  if (cur_time > next_pwr_check) {
+  if (millisDueAt(cur_time, next_pwr_check)) {
     ext_powered = _board->isExternalPowered();
     ext_charging = ext_powered && digitalRead(EXT_CHRG_DETECT) == LOW;
     next_pwr_check = cur_time + 1000;
@@ -468,7 +469,7 @@ void UITask::userLedHandler() {
   }
 #endif
 
-  if (cur_time > next_change) {
+  if (millisDueAt(cur_time, next_change)) {
     if (state == 0) {
       state = 1;
       last_increment = (_msgcount > 0) ? LED_ON_MSG_MILLIS : LED_ON_MILLIS;
@@ -493,8 +494,8 @@ void UITask::userLedHandler() {
   static int next_change = 0;
   static int last_increment = 0;
 
-  int cur_time = millis();
-  if (cur_time > next_change) {
+  uint32_t cur_time = millis();
+  if (millisDueAt(cur_time, next_change)) {
     if (state == 0) {
       state = 1;
       if (_msgcount > 0) {
@@ -589,7 +590,7 @@ void UITask::loop() {
       _need_refresh = true;
       _firstBoot = false;
     }
-    if (millis() >= _next_refresh && _need_refresh) {
+    if (millisDue(_next_refresh) && _need_refresh) {
       _display->startFrame();
       renderCurrScreen();
       _display->endFrame();
@@ -606,7 +607,7 @@ void UITask::loop() {
       _auto_off = millis() + AUTO_OFF_MILLIS;
     }
 #endif
-    if (millis() > _auto_off) {
+    if (millisDue(_auto_off)) {
       _display->turnOff();
     }
 #endif
