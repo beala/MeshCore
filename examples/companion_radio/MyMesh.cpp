@@ -1557,12 +1557,20 @@ void MyMesh::begin() {
   else if (_prefs.wx.en) _prefs.air.en = _prefs.metar.en = _prefs.meter.en = 0;
   else if (_prefs.air.en) _prefs.metar.en = _prefs.meter.en = 0;
   else if (_prefs.metar.en) _prefs.meter.en = 0;
+#if defined(USE_LR2021)
   applyMeshtastic();   // may load the on-chip scanner, which restarts the radio: settings come next
   applyRadioPrefs();
   applyWeather();
   applyAircraft();
   applyMetar();
   applyMeters();
+#else
+  // The listening features (Meshtastic, weather sensors, aircraft, airport weather, meters) need an LR2021.
+  // Other radios never enter them here, in the command handler or in loop(), so the linker leaves their
+  // code out (about 60 KB).
+  _prefs.mt.en = _prefs.wx.en = _prefs.air.en = _prefs.metar.en = _prefs.meter.en = 0;
+  applyRadioPrefs();
+#endif
   applyDamaged();
   radio_driver.setTxLedEnabled(!_prefs.led_off);
   loadFindAllow();
@@ -2837,11 +2845,13 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
 
   if (handleCloneCommand(command, reply)) return true;
+#if defined(USE_LR2021)
   if (handleMeshtasticCommand(command, reply)) return true;
   if (handleWeatherCommand(command, reply)) return true;
   if (handleAircraftCommand(command, reply)) return true;
   if (handleMetarCommand(command, reply)) return true;
   if (handleMeterCommand(command, reply)) return true;
+#endif
   if (handleDamagedCommand(command, reply)) return true;
   if (handleFreqCommand(command, reply)) return true;
 
@@ -3817,11 +3827,13 @@ void MyMesh::loop() {
   } else {
     BaseChatMesh::loop();
     findLoop();
+#if defined(USE_LR2021)
     meshtasticLoop();
     weatherLoop();
     aircraftLoop();
     metarLoop();
     meterLoop();
+#endif
     damagedLoop();
   }
 
