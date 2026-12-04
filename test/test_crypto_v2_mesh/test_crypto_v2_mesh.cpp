@@ -399,7 +399,7 @@ public:
 class StepClock : public mesh::MillisecondClock {
 public:
   unsigned long now = 5000000;
-  unsigned long getMillis() override { return now; }
+  unsigned long getMillis() override { return (uint32_t)now; }   // 32 bits, as on the radios
 };
 class ListQueue : public HeapPacketManager {
 public:
@@ -480,6 +480,32 @@ TEST_F(BusyChannel, AWaitLeftBehindDoesNotForceALaterSend) {
   radio.busy = false;
   run(500);
   EXPECT_EQ(1, radio.sends);
+}
+
+// The "may send from" time is only moved by sending. Left alone for 2^31 ms it read as a time still
+// to come, and nothing was sent for up to another 24.8 days.
+TEST_F(BusyChannel, SendsAfterWeeksWithNothingToSend) {
+  for (int i = 0; i < 6; i++) {                  // 30 days, looked at every 5 days and around each
+    ms.now += 5UL * 24 * 60 * 60 * 1000;
+    run(1000);
+  }
+  queue();
+  run(500);
+  EXPECT_EQ(1, radio.sends);                     // was 0
+}
+
+// The clock is 32 bits on the radios: it passes 2^32 and starts again from zero.
+TEST_F(BusyChannel, SendsAcrossTheClockWrap) {
+  while (ms.now < 0xFFFFFFFFUL - 1000000000UL) { ms.now += 1000000000UL; run(1000); }
+  ms.now = 0xFFFFFFFFUL - 20000;
+  run(10000);
+  queue();
+  run(500);
+  EXPECT_EQ(1, radio.sends);
+  run(20000);                                    // over the wrap
+  queue();
+  run(500);
+  EXPECT_EQ(2, radio.sends);
 }
 
 // ---- v2 packets translated to v1 for apps (toLegacyForm) ----

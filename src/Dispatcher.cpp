@@ -253,6 +253,10 @@ void Dispatcher::checkSend() {
     // and the next send to find the channel busy, any time later, looked like it had already waited
     // past the limit: it went out at once, over the packet being received.
     cad_busy_start = 0;
+    // And keep the "may send from" time from falling far behind. It is only moved by sending, so on a
+    // node that sent nothing for 24.8 days (2^31 ms) it came to read as a time still to come, and
+    // every send was then refused for up to another 24.8 days.
+    if (millisHasNowPassed(next_tx_time)) next_tx_time = _ms->getMillis();
     return;
   }
   
@@ -362,7 +366,7 @@ void Dispatcher::sendPacket(Packet* packet, uint8_t priority, uint32_t delay_mil
 // Utility function -- handles the case where millis() wraps around back to zero
 //   2's complement arithmetic will handle any unsigned subtraction up to HALF the word size (32-bits in this case)
 bool Dispatcher::millisHasNowPassed(unsigned long timestamp) const {
-  return (long)(_ms->getMillis() - timestamp) > 0;
+  return (int32_t)((uint32_t)_ms->getMillis() - (uint32_t)timestamp) > 0;   // 32 bits on every build, tests included
 }
 
 unsigned long Dispatcher::futureMillis(int millis_from_now) const {

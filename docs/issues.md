@@ -15,7 +15,7 @@ Current and time figures are estimates from datasheets or arithmetic, none measu
 **Origin.** *fork* means the code is only in this fork. *upstream* means the same code is on `origin/dev`.
 
 Numbers are kept when an entry is
-removed, so they stay as they were in the audit (1, 2, 11, 12 and 25 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
+removed, so they stay as they were in the audit (1, 2, 11, 12, 20 and 25 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
 
 ## Fork code, on by default
 
@@ -214,16 +214,6 @@ These compound, so they are best fixed together.
 - **Left:** `micros()` is `static inline` in the core's `delay.h`, from the same tick count, so it can't be
   replaced at link time. Code that times with it across the tick wrap sees one wrong interval (14 uses in
   `src` and `examples`; not gone through). `delay()` and FreeRTOS timers count ticks and were never wrong.
-
-### 20. Sending stops after 24.8 days without a transmit
-
-- **Where:** `src/Dispatcher.cpp:262`. Upstream. Checked.
-- **What happens:** `next_tx_time` is only refreshed by sending, a short budget or a busy channel. After
-  2^31 ms with no transmit the signed comparison turns negative and `checkSend` refuses every packet for
-  up to another 24.8 days. Queued packets hold the shared pool (16 on a companion), so receive fails too.
-- **Trigger:** a listen-only companion, a KISS modem, or a quiet repeater with adverts off.
-- **Confirm:** unit test with a mock clock: queue a packet at start + 2^31 + 1000 and assert it goes out.
-- **Fix idea:** refresh `next_tx_time` when the queue is empty.
 
 ### 21. Every companion boot sets the clock to the newest contact change
 
