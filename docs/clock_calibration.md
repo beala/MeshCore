@@ -156,7 +156,8 @@ paging channel within range of the node.) Mesh adverts are not used: anyone can 
 | `kept` | carried through a reset in RAM: behind by the reset, and by less than an hour unless it was down longer | forward, to the first moment that fits |
 | `set` | set by the console, GPS, a companion, or FLEX | to the nearest moment that fits, either way, up to 25 minutes |
 
-- The clock is written to RAM that a reset leaves alone every 10 s, and to flash every 6 hours (flash wears).
+- The clock is written to RAM that a reset leaves alone every 10 s, and to flash every 6 hours (see
+  [Flash writes](#flash-writes)).
   So a reboot, crash or watchdog reset comes back within seconds and the next frame finishes the job. A
   firmware update or a power cut comes back to the flash time, up to 6 hours old: the clock won't read
   earlier than it has, but only time words (or someone setting it) can make it right.
@@ -234,10 +235,51 @@ clock minus UTC.
 - Time words in frames other than frame 0. The standard only requires frame 0 of cycle 0; a carrier may
   add others, and this one didn't.
 - Time words on channels whose data runs at 3200 symbols a second need a different listen.
+- Saving to the XIAO's flash chip hasn't been run on a XIAO repeater.
 - A power cut hasn't been tried on a board (a firmware update, which also comes back to the flash time, has).
 - Switching off after a day with no frame hasn't been run for a day on a board.
 - A carrier that sends no time words leaves a node that lost power with the hour unknown.
 - Bench: `set flex <MHz> <sync hex> <min> big` listens with 48 bytes, `get flex.big <n>` reads frame n.
+
+## Flash writes
+
+The clock saves two small files. Flash wears a little with every erase, so here is what that costs.
+
+| File | Holds | Written |
+|---|---|---|
+| `/clktime` | the time (8 bytes) | every 6 hours while the clock is set: 4 a day |
+| `/clkcal` | the settings and the slow offset | on a `set clk...` command, and when the offset has moved more than 0.02 ppm, at most every 6 hours: 0 to 4 a day |
+
+Where they go:
+
+- **AB Labs XIAO nRF52 LR2021 repeater:** the XIAO's flash chip (2 MB, outside the nRF52). Files saved to
+  the nRF52's own flash by an earlier build are read from there and moved the first time they are written.
+- **AB Labs WisBlock NiceRF LR2021 repeater:** the nRF52's own flash. That board has no other flash: the
+  pins a flash chip would use are the radio's.
+
+What a save costs, from the filesystem's code (not counted on a board):
+
+- The filesystem (LittleFS version 1) puts a file's data in a fresh block each time, moving around the
+  disk, but a directory's two blocks stay where they are. Each save removes the file, creates it and writes
+  it: three directory updates and one data block.
+- On the nRF52's own flash the filesystem's blocks are 128 bytes and the chip erases 4 KB pages. The
+  layer between them erases and reprograms a whole page each time the filesystem syncs. So a save erases
+  the page holding the directory about 3 times and one other page once.
+- On the XIAO's chip a block is a 4 KB sector, and the two directory sectors take turns: about 1.5 erases
+  each for a save.
+
+| | Erases a day on the busiest page | Rated erase cycles | Years to the rating |
+|---|---|---|---|
+| nRF52's own flash, time saves only | 4 x 3 = 12 | 10,000 | 2.3 |
+| nRF52's own flash, time and offset saves both at their most | 8 x 3 = 24 | 10,000 | 1.1 |
+| XIAO's flash chip, time saves only | 4 x 1.5 = 6 | 100,000 | 45 |
+| XIAO's flash chip, both at their most | 8 x 1.5 = 12 | 100,000 | 23 |
+
+The ratings are the makers' guaranteed minimums over the whole temperature range; parts usually go well
+past them. For scale, a companion radio rewrites its whole contact list (up to 53 KB) after every advert it
+hears from a contact, and a well-placed radio on a busy mesh hears about 36 different adverts an hour
+(865 a day, counted over 4.5 days). Neither flash keeps a wear count or a list of bad blocks, so there is
+nothing to read back: the numbers above are all there is to go on.
 
 ## A transmitter nearby
 

@@ -502,6 +502,11 @@ public:
     applySideDetectorConfig();             // side detectors, then receive (via idle())
   }
 
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+  // keep the clock's saved files on this filesystem (an external flash chip), not the chip's own flash
+  void clockStore(Adafruit_LittleFS* fs) { if (fs) _cc_fs = fs; }
+#endif
+
   void loop() override {
 #if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
     ccLoop();
@@ -1220,9 +1225,27 @@ public:
     struct CcSaved { uint32_t magic; uint8_t cap, every, src, time; float flex_mhz; int32_t slow; };
     static const uint32_t CC_MAGIC = 0x434C4B31;   // "CLK1"
 
+    // Where the clock's two small files are kept: the chip's own flash, or an external flash chip where the
+    // build has one (ccSetStore; it takes far more erase cycles). A file not on the external chip yet is read
+    // from the chip's own flash, and removed from there once it has been written outside.
+    Adafruit_LittleFS* _cc_fs = &InternalFS;
+    Adafruit_LittleFS_Namespace::File ccOpenRead(const char* name) {
+      using namespace Adafruit_LittleFS_Namespace;
+      File f = _cc_fs->open(name, FILE_O_READ);
+      if (!f && _cc_fs != &InternalFS) f = InternalFS.open(name, FILE_O_READ);
+      return f;
+    }
+    Adafruit_LittleFS_Namespace::File ccOpenWrite(const char* name) {
+      using namespace Adafruit_LittleFS_Namespace;
+      _cc_fs->remove(name);
+      File f = _cc_fs->open(name, FILE_O_WRITE);
+      if (f && _cc_fs != &InternalFS && InternalFS.exists(name)) InternalFS.remove(name);
+      return f;
+    }
+
     void ccLoad() {
       using namespace Adafruit_LittleFS_Namespace;
-      File f = InternalFS.open("/clkcal", FILE_O_READ);
+      File f = ccOpenRead("/clkcal");
       if (!f) return;
       CcSaved v;
       if (f.read((uint8_t*)&v, sizeof(v)) == (int)sizeof(v) && v.magic == CC_MAGIC) {
@@ -1251,8 +1274,7 @@ public:
                     (uint8_t)((_cc_slow.have() ? _cc_slow.source() : 0) | (code ? (_cc_code + 1) << 4 : 0)),
                     (uint8_t)((_cc_time_on ? 0x80 : 0) | ((_cc_time_net + 64) & 0x7F)), _cc_flex_mhz,
                     _cc_slow.value() };
-      InternalFS.remove("/clkcal");
-      File f = InternalFS.open("/clkcal", FILE_O_WRITE);
+      File f = ccOpenWrite("/clkcal");
       if (!f) return;
       f.write((const uint8_t*)&v, sizeof(v));
       f.close();
@@ -1486,7 +1508,8 @@ public:
         w->_cc_time_state = clockcal::TIME_UNSET;
         w->_cc_time_hour_ok = false;
         ccKeep().clear();
-        InternalFS.remove("/clktime");
+        w->_cc_fs->remove("/clktime");
+        if (w->_cc_fs != &InternalFS) InternalFS.remove("/clktime");
       }
       w->_cc_tw_prev = false;
     }
@@ -1509,7 +1532,7 @@ public:
         _cc_time_state = clockcal::TIME_FLOOR;
       } else {
         uint32_t saved[2] = { 0, 0 };
-        File f = InternalFS.open("/clktime", FILE_O_READ);
+        File f = ccOpenRead("/clktime");
         if (f) {
           if (f.read((uint8_t*)saved, sizeof(saved)) == (int)sizeof(saved) && saved[0] == clockcal::TimeKeep::MAGIC &&
               saved[1] >= clockcal::TIME_MIN_SANE) rtc.setCurrentTime(saved[1]);
@@ -1523,8 +1546,7 @@ public:
       _cc_tsave_at = millis();
       if (_cc_tsave_at == 0) _cc_tsave_at = 1;
       uint32_t v[2] = { clockcal::TimeKeep::MAGIC, unix_s };
-      InternalFS.remove("/clktime");
-      File f = InternalFS.open("/clktime", FILE_O_WRITE);
+      File f = ccOpenWrite("/clktime");
       if (!f) return;
       f.write((const uint8_t*)v, sizeof(v));
       f.close();

@@ -9,6 +9,13 @@
   #include <helpers/nrf52/EthernetCLI.h>
 #endif
 
+#if defined(QSPIFLASH) && defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+  #pragma GCC diagnostic push   // the library hides CustomLFS::begin() (-Woverloaded-virtual)
+  #pragma GCC diagnostic ignored "-Woverloaded-virtual"
+  #include <CustomLFS_QSPIFlash.h>
+  #pragma GCC diagnostic pop
+#endif
+
 StdRNG fast_rng;
 SimpleMeshTables tables;
 
@@ -69,6 +76,10 @@ void setup() {
   InternalFS.begin();
   fs = &InternalFS;
   IdentityStore store(InternalFS, "");
+  #if defined(QSPIFLASH) && defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+  // the clock saves its time and settings every few hours: on the external flash chip where there is one
+  if (QSPIFlash.begin()) radio_driver.clockStore(&QSPIFlash);
+  #endif
 #elif defined(ESP32)
   SPIFFS.begin(true);
   fs = &SPIFFS;
