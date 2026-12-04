@@ -14,8 +14,8 @@ Current and time figures are estimates from datasheets or arithmetic, none measu
 
 **Origin.** *fork* means the code is only in this fork. *upstream* means the same code is on `origin/dev`.
 
-Where to start: 19 is checked and has a small fix. Numbers are kept when an entry is
-removed, so they stay as they were in the audit (1, 2, 11 and 12 are fixed; 27 is fixed here but not upstream).
+Numbers are kept when an entry is
+removed, so they stay as they were in the audit (1, 2, 11 and 12 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
 
 ## Fork code, on by default
 
@@ -204,21 +204,16 @@ removed, so they stay as they were in the audit (1, 2, 11 and 12 are fixed; 27 i
 
 These compound, so they are best fixed together.
 
-### 19. nRF52 `millis()` wraps at 48.5 days, and the clock jumps 28 hours ahead
+### 19. nRF52 `micros()` still steps at 48.5 days
 
-- **Where:** `src/helpers/ArduinoHelpers.h:21-24` (`VolatileRTCClock::tick`); the cause is the Adafruit
-  core (`cores/nRF5/delay.c`, `rtos.h:65`): `millis()` is the 1024 Hz tick count × 1000 / 1024. Upstream;
-  the fork's TimeKeep makes the wrong time survive resets. Checked.
-- **What happens:** when the 32-bit tick count wraps, `millis()` drops from 4,194,303,999 to 0, not from
-  2^32. `now - prev_millis` is then 100,663,296 ms too large and the clock gains about 27.96 h.
-- **Trigger:** every nRF52 board with no RTC chip, once per 48.5 days of uptime.
-- **Cost:** adverts and messages stamped 28 h ahead. `time`, `clock sync` and the app's set-time all refuse
-  to move a clock back. When it is finally corrected, neighbours drop the node's adverts for up to 28 h.
-  Every other nRF52 timer written to be safe across a 2^32 wrap also sees this step once: millis timers
-  fire early, the clock trim takes one oversized step, flash-wear elapsed time is inflated.
-- **Confirm:** unit test feeding `VolatileRTCClock` a fake `millis()` going …4194303990 → 5. Bench: set
-  `xTickCount` near 0xFFFFF000 over SWD and watch `clock`.
-- **Fix idea:** extend the tick count to 64 bits in one place and use it for `millis()`-based time.
+- **Fixed (4 Dec):** `millis()` on nRF52 was the tick count × 1000 / 1024, so when the 32-bit tick count
+  wrapped it fell from 4,194,303,999 to 0 and the clock gained 27.96 h (seen on a T1 with the wrap moved to
+  90 s after boot). The build now links its own `millis()` (`__wrap_millis` in `NRF52Board.cpp`,
+  `-Wl,--wrap=millis` in `nrf52_base`, sums in `TickMillis.h`), which carries the tick count past 32 bits.
+  Bench flags: `-DMILLIS_WRAP_TEST=<seconds to the wrap>`, with `-DMILLIS_WRAP_TEST_OLD` for the old sum.
+- **Left:** `micros()` is `static inline` in the core's `delay.h`, from the same tick count, so it can't be
+  replaced at link time. Code that times with it across the tick wrap sees one wrong interval (14 uses in
+  `src` and `examples`; not gone through). `delay()` and FreeRTOS timers count ticks and were never wrong.
 
 ### 20. Sending stops after 24.8 days without a transmit
 

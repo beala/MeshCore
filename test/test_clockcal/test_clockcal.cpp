@@ -4,6 +4,7 @@
 static inline void randomSeed(long) { }                   // Arduino's, for the RNG class in ArduinoHelpers.h
 static inline long random(long lo, long hi) { return lo + (hi - lo) / 2; }
 #include <helpers/ArduinoHelpers.h>
+#include <helpers/TickMillis.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -452,6 +453,105 @@ TEST(ClockAdjust, StepsEitherWayAndTellsWhoListensWhenSet) {
   EXPECT_EQ(1877678548250LL, ms);
   EXPECT_EQ(0u, g_set_seen);                 // moves by the clock correction are not "sets"
   onClockSet = 0;
+}
+
+// ---- millis() from a 1024-a-second tick count (nRF52): through the tick count's wrap at 48.5 days ----
+
+// millis() as the nRF52 build computes it, for a tick count that has run 'ticks' in all
+struct TickClock {
+  uint32_t state = 0;
+  uint32_t at(uint64_t ticks) {
+    uint32_t next;
+    uint64_t t = tickmillis::extend(state, (uint32_t)ticks, next);
+    state = next;
+    return tickmillis::toMillis(t, 1024);
+  }
+  static uint32_t core(uint64_t ticks) { return (uint32_t)(((uint64_t)(uint32_t)ticks * 1000) / 1024); }   // the Adafruit core's sum
+};
+
+TEST(TickMillis, RunsThroughTheTickWrapWithoutAStep) {
+  const uint64_t WRAP = 1ull << 32;
+  // the fault being fixed: across the wrap the core's value steps by 28 hours
+  EXPECT_EQ(100663296u + 1000u, (uint32_t)(TickClock::core(WRAP + 512) - TickClock::core(WRAP - 512)));   // 1 s apart
+
+  TickClock c;
+  uint64_t t = 0;
+  uint32_t prev = c.at(0);
+  uint64_t step = 1024ull * 3600 * 24 * 5 + 333;   // 5 days and a bit: a look at least every half range (24 days)
+  for (int i = 0; i < 400; i++) {                  // 5.5 years, 41 tick wraps and 40 wraps of millis() itself
+    uint64_t nt = t + step;
+    uint32_t now = c.at(nt);
+    uint64_t want = nt * 1000 / 1024 - t * 1000 / 1024;
+    ASSERT_EQ((uint32_t)want, (uint32_t)(now - prev)) << "at tick " << nt;
+    ASSERT_EQ((uint32_t)(nt * 1000 / 1024), now);
+    t = nt; prev = now;
+  }
+  // and close around one wrap, a tick at a time
+  TickClock d;
+  d.at(WRAP / 2 + 5);
+  prev = d.at(WRAP - 3000);
+  for (uint64_t k = WRAP - 2999; k < WRAP + 3000; k++) {
+    uint32_t now = d.at(k);
+    ASSERT_LE((uint32_t)(now - prev), 1u) << "at tick " << k;
+    prev = now;
+  }
+}
+
+// Callers that interrupt each other: each works from the state it read before its tick, and only the
+// first to store wins. Whatever the order, every answer is right and the state never counts a wrap twice.
+TEST(TickMillis, InterleavedCallersAgree) {
+  const uint64_t WRAP = 1ull << 32;
+  uint32_t state = 0, tmp;
+  tickmillis::extend(state, (uint32_t)(WRAP - 1000), tmp);
+  state = tmp;                                    // wraps 0, upper half
+  uint32_t seenA = state, seenB = state;          // both read the state before the wrap
+
+  uint32_t nextB;                                 // B reads its tick after the wrap and stores first
+  uint64_t b = tickmillis::extend(seenB, (uint32_t)(WRAP + 10), nextB);
+  EXPECT_EQ(WRAP + 10, b);
+  state = nextB;
+
+  uint32_t nextA;                                 // A had read its tick before the wrap
+  uint64_t a = tickmillis::extend(seenA, (uint32_t)(WRAP - 5), nextA);
+  EXPECT_EQ(WRAP - 5, a);
+  EXPECT_EQ(seenA, nextA);                        // nothing to store
+  uint32_t nextA2;                                // or after it: same answer as B's, and its store loses (state != seenA)
+  EXPECT_EQ(WRAP + 12, tickmillis::extend(seenA, (uint32_t)(WRAP + 12), nextA2));
+  EXPECT_NE(seenA, state);
+  EXPECT_EQ(nextB, nextA2);
+
+  uint32_t nextC;                                 // a later caller, from the stored state: one wrap, not two
+  EXPECT_EQ(WRAP + 500, tickmillis::extend(state, (uint32_t)(WRAP + 500), nextC));
+  EXPECT_EQ(state, nextC);
+  EXPECT_EQ(2 * WRAP + 7, tickmillis::extend((2u << 1) | 0u, 7, nextC));   // wraps counted carry on
+}
+
+// The clock itself across the wrap: it used to gain 27.96 hours
+TEST(TickMillis, ClockKeepsTimeAcrossTheTickWrap) {
+  const uint64_t WRAP = 1ull << 32;
+  TickClock m;
+  uint64_t t = WRAP - 1024ull * 3600;             // an hour before the wrap
+  m.at(WRAP / 2 + 1);
+  g_mock_millis = m.at(t);
+  VolatileRTCClock c;
+  c.setCurrentTime(1796224000);
+  for (int i = 0; i < 2 * 3600; i++) {            // two hours, a second at a time
+    t += 1024;
+    g_mock_millis = m.at(t);
+    c.tick();
+  }
+  EXPECT_EQ(1796224000u + 7200u, c.getCurrentTime());
+
+  g_mock_millis = TickClock::core(WRAP - 1024ull * 3600);   // the same two hours on the core's millis()
+  VolatileRTCClock old;
+  old.setCurrentTime(1796224000);
+  t = WRAP - 1024ull * 3600;
+  for (int i = 0; i < 2 * 3600; i++) {
+    t += 1024;
+    g_mock_millis = TickClock::core(t);
+    old.tick();
+  }
+  EXPECT_EQ(1796224000u + 7200u + 100663u, old.getCurrentTime());   // 27.96 hours ahead
 }
 
 int main(int argc, char **argv) {

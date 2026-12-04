@@ -1,5 +1,6 @@
 #if defined(NRF52_PLATFORM)
 #include "NRF52Board.h"
+#include <helpers/TickMillis.h>
 #include <target.h>
 
 #include <bluefruit.h>
@@ -24,8 +25,40 @@ static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   MESH_DEBUG_PRINTLN("BLE client disconnected");
 }
 
+// ---- millis() that wraps cleanly ----
+// Linked in place of the core's millis() by -Wl,--wrap=millis (platformio.ini, nrf52_base), so every
+// caller gets it: this firmware, RadioLib, Bluefruit. See TickMillis.h for what was wrong.
+// Called from the main loop, the Bluefruit task and interrupts: no lock, no loop (see extend()).
+// delay() and FreeRTOS's own timers count ticks themselves and were never affected.
+#ifdef MILLIS_WRAP_TEST
+  // bench: the tick count as millis() sees it starts this many seconds before its wrap
+  #define MILLIS_TICK_OFFSET  (0xFFFFFFFFu - (uint32_t)(MILLIS_WRAP_TEST) * configTICK_RATE_HZ)
+#else
+  #define MILLIS_TICK_OFFSET  0u
+#endif
+
+extern "C" uint32_t __real_millis(void);   // the core's, unused but for the build check in begin()
+
+extern "C" uint32_t __wrap_millis(void) {
+  static uint32_t state = 0;
+  uint32_t seen = __atomic_load_n(&state, __ATOMIC_RELAXED);   // before the tick: see extend()
+  uint32_t tick = (uint32_t)xTaskGetTickCount() + MILLIS_TICK_OFFSET;
+#ifdef MILLIS_WRAP_TEST_OLD
+  (void)seen;
+  return (uint32_t)(((uint64_t)tick * 1000) / configTICK_RATE_HZ);   // bench: the core's sum, to see the jump
+#else
+  uint32_t next;
+  uint64_t ticks = tickmillis::extend(seen, tick, next);
+  if (next != seen) __atomic_compare_exchange_n(&state, &seen, next, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+  return tickmillis::toMillis(ticks, configTICK_RATE_HZ);
+#endif
+}
+
 void NRF52Board::begin() {
   startup_reason = BD_STARTUP_NORMAL;
+  // If the linker flag that puts __wrap_millis() in place is ever lost, the firmware would build and
+  // quietly use the core's millis() again. This reference fails that build instead.
+  (void)__real_millis();
 
   #ifdef USE_CC310_HW_CRYPTO
     // CC310 TRNG is higher quality and environment-independent vs radio RSSI noise.
