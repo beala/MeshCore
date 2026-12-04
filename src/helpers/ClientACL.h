@@ -21,6 +21,7 @@ struct ClientInfo {
   uint32_t last_timestamp;   // by THEIR clock  (transient)
   uint32_t last_req_timestamp;
   uint32_t last_activity;    // by OUR clock    (transient)
+  uint32_t saved_stamp;      // the last_timestamp that is in /s_stamps (0 = none), see ClientACL::noteStamp()
   union  {
     struct {
       uint32_t sync_since;  // sync messages SINCE this timestamp (by OUR clock)
@@ -47,7 +48,7 @@ struct ClientInfo {
 #endif
 
 class ClientACL {
-  FILESYSTEM* _fs;
+  FILESYSTEM* _fs = NULL;
   ClientInfo clients[MAX_CLIENTS];
   int num_clients;
 
@@ -60,10 +61,24 @@ public:
   void save(FILESYSTEM* _fs, bool (*filter)(ClientInfo*)=NULL);
   bool clear();
 
+  /**
+   * Call when a login or a text command from 'c' has passed the replay check (c->last_timestamp is the
+   * new one) and BEFORE acting on it. For an admin it saves that timestamp to /s_stamps, so the replay
+   * check still holds after a reboot: load() puts it back. Without this the check starts from 0 at
+   * every boot, and any recorded admin packet ('reboot', 'password ...') works again.
+   * Writes only for an admin, and only when the timestamp is newer than the saved one, so a retry, an
+   * old packet or a stranger never causes a write. Not for requests: they'd be a write per poll.
+   */
+  void noteStamp(ClientInfo* c);
+
   ClientInfo* getClient(const uint8_t* pubkey, int key_len);
   ClientInfo* putClient(const mesh::Identity& id, uint8_t init_perms);  // returns NULL if table is full and all entries are admins
   bool applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms);
 
   int getNumClients() const { return num_clients; }
   ClientInfo* getClientByIdx(int idx) { return &clients[idx]; }
+
+private:
+  void loadStamps();
+  bool saveStamps();
 };

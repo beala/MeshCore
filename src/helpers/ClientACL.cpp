@@ -11,6 +11,60 @@ static File openWrite(FILESYSTEM* _fs, const char* filename) {
   #endif
 }
 
+static File openRead(FILESYSTEM* _fs, const char* filename) {
+  #if defined(RP2040_PLATFORM)
+    return _fs->open(filename, "r");
+  #else
+    return _fs->open(filename);
+  #endif
+}
+
+// The newest timestamp accepted from each admin: 8 bytes of public key, then the timestamp.
+// Written to STAMPS_NEW and renamed, so a power cut leaves one whole file or the other.
+#define STAMPS_FILE  "/s_stamps"
+#define STAMPS_NEW   "/s_stamps.new"
+#define STAMP_KEY_LEN  8
+
+void ClientACL::loadStamps() {
+  const char* name = _fs->exists(STAMPS_FILE) ? STAMPS_FILE : STAMPS_NEW;   // only the new one: cut off before the rename
+  if (!_fs->exists(name)) return;
+  File file = openRead(_fs, name);
+  if (!file) return;
+  uint8_t key[STAMP_KEY_LEN];
+  uint32_t stamp;
+  while (file.read(key, sizeof(key)) == sizeof(key) && file.read((uint8_t *) &stamp, 4) == 4) {
+    ClientInfo* c = getClient(key, sizeof(key));
+    if (c && stamp > c->saved_stamp) {
+      c->saved_stamp = stamp;
+      c->last_timestamp = stamp;       // a login or text command has to be newer than this
+      c->last_req_timestamp = stamp;   // and so does a request
+    }
+  }
+  file.close();
+}
+
+bool ClientACL::saveStamps() {
+  File file = openWrite(_fs, STAMPS_NEW);
+  if (!file) return false;
+  bool success = true;
+  for (int i = 0; i < num_clients && success; i++) {
+    auto c = &clients[i];
+    if (c->saved_stamp == 0 || !c->isAdmin()) continue;
+    success = (file.write(c->id.pub_key, STAMP_KEY_LEN) == STAMP_KEY_LEN);
+    success = success && (file.write((uint8_t *) &c->saved_stamp, 4) == 4);
+  }
+  file.close();
+  if (!success) return false;   // the old file stays
+  if (_fs->exists(STAMPS_FILE)) _fs->remove(STAMPS_FILE);
+  return _fs->rename(STAMPS_NEW, STAMPS_FILE);
+}
+
+void ClientACL::noteStamp(ClientInfo* c) {
+  if (_fs == NULL || c == NULL || !c->isAdmin() || c->last_timestamp <= c->saved_stamp) return;
+  c->saved_stamp = c->last_timestamp;
+  saveStamps();   // if it fails the command still runs, as it did before stamps were kept
+}
+
 void ClientACL::load(FILESYSTEM* fs, const mesh::LocalIdentity& self_id) {
   _fs = fs;
   num_clients = 0;
@@ -50,6 +104,7 @@ void ClientACL::load(FILESYSTEM* fs, const mesh::LocalIdentity& self_id) {
       file.close();
     }
   }
+  loadStamps();
 }
 
 void ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
@@ -82,6 +137,8 @@ bool ClientACL::clear() {
   if (_fs->exists("/s_contacts")) {
     _fs->remove("/s_contacts");
   }
+  if (_fs->exists(STAMPS_FILE)) _fs->remove(STAMPS_FILE);
+  if (_fs->exists(STAMPS_NEW)) _fs->remove(STAMPS_NEW);
   memset((void*) clients, 0, sizeof(clients));
   num_clients = 0;
   return true;
@@ -141,5 +198,7 @@ bool ClientACL::applyPermissions(const mesh::LocalIdentity& self_id, const uint8
     c->permissions = perms;  // update their permissions
     self_id.calcSharedSecret(c->shared_secret, pubkey);
   }
+  // a removed or demoted admin's stamp goes from the file too (it would come back at the next boot)
+  if (_fs && _fs->exists(STAMPS_FILE)) saveStamps();
   return true;
 }

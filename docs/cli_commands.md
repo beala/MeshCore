@@ -4,6 +4,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ## Navigation
 
+- [Commands sent over the air](#commands-sent-over-the-air)
 - [Operational](#operational)
 - [Neighbors](#neighbors-repeater-only)
 - [Statistics](#statistics)
@@ -22,6 +23,24 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
   - [Ethernet](#ethernet-when-ethernet-support-is-compiled-in)
 
 ---
+
+## Commands sent over the air
+
+An admin's commands and logins carry the sender's time, and a node only accepts one that is newer than the
+last it accepted from that admin. That stops a recorded command (`reboot`, `password ...`) from being sent
+again by someone else.
+
+- **It holds across a reboot.** The newest time accepted from each admin is saved to `/s_stamps` before
+  the command runs, and read back at boot. Before this, a reboot or power cut reset the check, and any
+  command an admin had ever sent worked again.
+- **What it writes.** One small file, rewritten for each new command or login from an admin (a retry
+  writes nothing, and nobody but an admin can cause a write). `get flash.wear` shows what that costs.
+- **If an admin's clock was ahead.** A command stamped in the future makes that admin's later, correctly
+  timed commands look old. A reboot used to clear that; now it lasts until real time passes the stamp.
+  `setperm` to remove and add the admin again clears it.
+- **Not covered.** Requests (status, telemetry, neighbours) newer than the last command can still be
+  replayed after a reboot; they only cost a reply. On a room server, users who log in with the room
+  password aren't saved, so their recorded login and posts can be replayed after a reboot.
 
 ## Operational
 

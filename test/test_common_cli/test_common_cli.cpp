@@ -209,6 +209,118 @@ TEST(TelemDeltas, EveryTypeAtEveryOffsetStaysInside) {
   }
 }
 
+// ---- replay check across a reboot: an admin's newest timestamp is kept in /s_stamps ----
+
+struct Stamps : ::testing::Test {
+  fs::FS fs;
+  Rig rig;
+  mesh::LocalIdentity& self() { return rig.callbacks.getSelfId(); }
+  uint8_t admin_key[32], user_key[32], guest_key[32];
+
+  void SetUp() override {
+    for (int i = 0; i < 32; i++) { admin_key[i] = (uint8_t)(0x10 + i); user_key[i] = (uint8_t)(0x60 + i); guest_key[i] = (uint8_t)(0xB0 + i); }
+  }
+  // what a reboot does: a new table, loaded from the files
+  void reboot(ClientACL& acl) { acl.load(&fs, self()); }
+};
+
+TEST_F(Stamps, AdminTimestampSurvivesAReboot) {
+  ClientACL acl;
+  reboot(acl);
+  ASSERT_TRUE(acl.applyPermissions(self(), admin_key, 32, PERM_ACL_ADMIN));
+  ASSERT_TRUE(acl.applyPermissions(self(), user_key, 32, PERM_ACL_READ_ONLY));
+  acl.save(&fs);
+
+  ClientInfo* admin = acl.getClient(admin_key, 32);
+  admin->last_timestamp = 1000;   // a command stamped 1000 passed the check
+  acl.noteStamp(admin);
+  EXPECT_TRUE(fs.exists("/s_stamps"));
+  EXPECT_FALSE(fs.exists("/s_stamps.new"));
+
+  ClientACL after;
+  reboot(after);
+  ClientInfo* a = after.getClient(admin_key, 32);
+  ASSERT_NE(nullptr, a);
+  EXPECT_EQ(1000u, a->last_timestamp);       // the recorded command (1000) is now a retry at most, an older one is refused
+  EXPECT_EQ(1000u, a->last_req_timestamp);
+  EXPECT_EQ(0u, after.getClient(user_key, 32)->last_timestamp);
+
+  a->last_timestamp = 1500;   // newer command after the reboot: saved again, and the other admin's stamp is kept
+  after.noteStamp(a);
+  ClientACL again;
+  reboot(again);
+  EXPECT_EQ(1500u, again.getClient(admin_key, 32)->last_timestamp);
+}
+
+TEST_F(Stamps, OnlyANewerAdminTimestampWrites) {
+  ClientACL acl;
+  reboot(acl);
+  ASSERT_TRUE(acl.applyPermissions(self(), admin_key, 32, PERM_ACL_ADMIN));
+  ASSERT_TRUE(acl.applyPermissions(self(), user_key, 32, PERM_ACL_READ_WRITE));
+  mesh::Identity gid(guest_key);
+  ClientInfo* guest = acl.putClient(gid, 0);   // a guest login
+  ClientInfo* admin = acl.getClient(admin_key, 32);
+  ClientInfo* user = acl.getClient(user_key, 32);
+
+  guest->last_timestamp = 5000;
+  acl.noteStamp(guest);
+  user->last_timestamp = 5000;
+  acl.noteStamp(user);
+  acl.noteStamp(NULL);
+  EXPECT_FALSE(fs.exists("/s_stamps"));   // nobody but an admin writes
+
+  admin->last_timestamp = 1000;
+  acl.noteStamp(admin);
+  ASSERT_TRUE(fs.exists("/s_stamps"));
+
+  fs.remove("/s_stamps");    // so that another write would show
+  acl.noteStamp(admin);      // same timestamp: a retry
+  admin->last_timestamp = 900;
+  acl.noteStamp(admin);      // older (can't pass the check, but must not write either)
+  EXPECT_FALSE(fs.exists("/s_stamps"));
+  EXPECT_FALSE(fs.exists("/s_stamps.new"));
+
+  admin->last_timestamp = 1001;
+  acl.noteStamp(admin);
+  EXPECT_TRUE(fs.exists("/s_stamps"));
+}
+
+TEST_F(Stamps, PowerCutBeforeTheRenameStillLoads) {
+  ClientACL acl;
+  reboot(acl);
+  ASSERT_TRUE(acl.applyPermissions(self(), admin_key, 32, PERM_ACL_ADMIN));
+  acl.save(&fs);
+  ClientInfo* admin = acl.getClient(admin_key, 32);
+  admin->last_timestamp = 1000;
+  acl.noteStamp(admin);
+  ASSERT_TRUE(fs.rename("/s_stamps", "/s_stamps.new"));   // old file removed, new one not renamed yet
+
+  ClientACL after;
+  reboot(after);
+  EXPECT_EQ(1000u, after.getClient(admin_key, 32)->last_timestamp);
+
+  // a half-written new file beside a whole old one: the old one is used
+  after.getClient(admin_key, 32)->last_timestamp = 2000;
+  after.noteStamp(after.getClient(admin_key, 32));
+  { File f = fs.open("/s_stamps.new", "w", true); uint8_t junk[5] = { 0x10, 0x11, 0x12, 0x13, 0x14 }; f.write(junk, 5); f.close(); }
+  ClientACL third;
+  reboot(third);
+  EXPECT_EQ(2000u, third.getClient(admin_key, 32)->last_timestamp);
+
+  // removing the admin and adding it again forgets its stamp, for good (the way out when its clock was ahead)
+  ASSERT_TRUE(third.applyPermissions(self(), admin_key, 32, 0));
+  ASSERT_TRUE(third.applyPermissions(self(), admin_key, 32, PERM_ACL_ADMIN));
+  third.save(&fs);
+  ClientACL fourth;
+  reboot(fourth);
+  ASSERT_NE(nullptr, fourth.getClient(admin_key, 32));
+  EXPECT_EQ(0u, fourth.getClient(admin_key, 32)->last_timestamp);
+
+  EXPECT_TRUE(third.clear());   // 'erase' takes the stamps with the table
+  EXPECT_FALSE(fs.exists("/s_stamps"));
+  EXPECT_FALSE(fs.exists("/s_stamps.new"));
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
