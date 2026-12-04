@@ -387,6 +387,101 @@ TEST(WellKnownChannel, RecognisesOnlyDerivableKeys) {
   EXPECT_FALSE(wellknown::isWellKnownKey("#family", s));
 }
 
+// ---- Dispatcher: waiting for a busy channel ----
+
+class BusyRadio : public DummyRadio {
+public:
+  bool busy = false;
+  int sends = 0;
+  bool isReceiving() override { return busy; }
+  bool startSendRaw(const uint8_t*, int) override { sends++; return true; }
+};
+class StepClock : public mesh::MillisecondClock {
+public:
+  unsigned long now = 5000000;
+  unsigned long getMillis() override { return now; }
+};
+class ListQueue : public HeapPacketManager {
+public:
+  std::vector<mesh::Packet*> q;
+  void queueOutbound(mesh::Packet* p, uint8_t, uint32_t) override { q.push_back(p); }
+  mesh::Packet* getNextOutbound(uint32_t) override {
+    if (q.empty()) return nullptr;
+    mesh::Packet* p = q.front();
+    q.erase(q.begin());
+    return p;
+  }
+  int getOutboundCount(uint32_t) const override { return (int)q.size(); }
+  int getOutboundTotal() const override { return (int)q.size(); }
+  mesh::Packet* getOutboundByIdx(int i) override { return q[i]; }
+  mesh::Packet* removeOutboundByIdx(int i) override { mesh::Packet* p = q[i]; q.erase(q.begin() + i); return p; }
+};
+class TestDispatcher : public mesh::Dispatcher {
+public:
+  TestDispatcher(mesh::Radio& r, mesh::MillisecondClock& ms, mesh::PacketManager& mgr) : mesh::Dispatcher(r, ms, mgr) {}
+  mesh::DispatcherAction onRecvPacket(mesh::Packet*) override { return ACTION_RELEASE; }
+  uint16_t errFlags() const { return _err_flags; }
+};
+
+struct BusyChannel : ::testing::Test {
+  BusyRadio radio; StepClock ms; ListQueue mgr;
+  TestDispatcher d{radio, ms, mgr};
+  void SetUp() override { d.begin(); run(10000); }   // let the airtime budget fill
+  void run(unsigned long millis) {
+    for (unsigned long t = 0; t < millis; t += 50) { ms.now += 50; d.loop(); }
+  }
+  void queue() {
+    mesh::Packet* p = d.obtainNewPacket();
+    ASSERT_NE(nullptr, p);
+    p->header = ROUTE_TYPE_FLOOD | (PAYLOAD_TYPE_GRP_TXT << PH_TYPE_SHIFT);
+    p->payload_len = 20;
+    p->path_len = 0;
+    d.sendPacket(p, 1, 0);
+  }
+};
+
+TEST_F(BusyChannel, WaitsThenSendsWhenFree) {
+  radio.busy = true;
+  queue();
+  run(1000);
+  EXPECT_EQ(0, radio.sends);
+  radio.busy = false;
+  run(500);
+  EXPECT_EQ(1, radio.sends);
+  EXPECT_EQ(0, d.errFlags() & ERR_EVENT_CAD_TIMEOUT);
+}
+
+TEST_F(BusyChannel, StillForcesASendAfterTheLimit) {
+  radio.busy = true;
+  queue();
+  run(3500);
+  EXPECT_EQ(0, radio.sends);
+  run(1500);   // past 4 s of waiting: the radio may be stuck, send anyway
+  EXPECT_EQ(1, radio.sends);
+  EXPECT_NE(0, d.errFlags() & ERR_EVENT_CAD_TIMEOUT);
+}
+
+// A packet waits on a busy channel and is then taken off the queue (flood retry does this when the
+// echo arrives). A later packet that finds the channel busy has to do its own waiting.
+TEST_F(BusyChannel, AWaitLeftBehindDoesNotForceALaterSend) {
+  radio.busy = true;
+  queue();
+  run(1000);
+  ASSERT_EQ(0, radio.sends);
+  d.releasePacket(mgr.removeOutboundByIdx(0));   // its echo was heard: no resend needed
+  radio.busy = false;
+  run(60000);                                    // a quiet minute, nothing to send
+
+  radio.busy = true;                             // a packet is arriving
+  queue();
+  run(1000);
+  EXPECT_EQ(0, radio.sends);                     // was 1: sent on the first check, over the incoming packet
+  EXPECT_EQ(0, d.errFlags() & ERR_EVENT_CAD_TIMEOUT);
+  radio.busy = false;
+  run(500);
+  EXPECT_EQ(1, radio.sends);
+}
+
 // ---- v2 packets translated to v1 for apps (toLegacyForm) ----
 
 static std::vector<uint8_t> raw(const mesh::Packet* p) {

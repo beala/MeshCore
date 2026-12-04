@@ -247,7 +247,14 @@ void Dispatcher::processRecvPacket(Packet* pkt) {
 }
 
 void Dispatcher::checkSend() {
-  if (_mgr->getOutboundCount(_ms->getMillis()) == 0) return;
+  if (_mgr->getOutboundCount(_ms->getMillis()) == 0) {
+    // Nothing is waiting, so nothing is waiting on a busy channel. Without this, a packet that waited
+    // and was then taken off the queue (a flood resend whose echo arrived) left its start time behind,
+    // and the next send to find the channel busy, any time later, looked like it had already waited
+    // past the limit: it went out at once, over the packet being received.
+    cad_busy_start = 0;
+    return;
+  }
   
   updateTxBudget();
   

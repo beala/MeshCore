@@ -15,26 +15,9 @@ Current and time figures are estimates from datasheets or arithmetic, none measu
 **Origin.** *fork* means the code is only in this fork. *upstream* means the same code is on `origin/dev`.
 
 Where to start: 19 is checked and has a small fix. Numbers are kept when an entry is
-removed, so they stay as they were in the audit (1, 11 and 12 are fixed).
+removed, so they stay as they were in the audit (1, 2, 11 and 12 are fixed; 27 is fixed here but not upstream).
 
 ## Fork code, on by default
-
-### 2. A stale busy timer forces a transmit over an incoming packet
-
-- **Where:** `src/Dispatcher.cpp:263-279`, with `Mesh::onPacketHeard` (`src/Mesh.cpp:68-80`) removing the
-  queued resend. The latent bug is upstream; only the fork's flood retry removes queued packets. Checked.
-- **What happens:** `cad_busy_start` is cleared only after a send finds the channel free. A resend comes
-  due while the channel is busy, so the timer is set. The echo arrives and the resend is taken off the
-  queue. `checkSend` now returns early on an empty queue and never clears the timer. The next send into a
-  busy channel, seconds or hours later, sees "busy for more than 4 s", sets `ERR_EVENT_CAD_TIMEOUT` and
-  transmits at once.
-- **Trigger:** flood retry on. Companions default to one retry (`CompanionNodePrefs.h:235`), so every
-  companion. Repeaters have it off by default.
-- **Cost:** our transmit lands on the packet being received; a false CAD-timeout flag. It also cuts a
-  reception mid-payload, which feeds issue 27.
-- **Confirm:** unit test with a fake radio and clock: busy, remove the queued packet, 10 s later queue a
-  new one while busy; it transmits on the first check.
-- **Fix idea:** clear `cad_busy_start` when nothing is due.
 
 ### 3. Flood retry resends where it can't help
 
