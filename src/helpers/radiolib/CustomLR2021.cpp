@@ -198,6 +198,8 @@ int16_t CustomLR2021::resetRxStats() {
 
 static uint8_t gfskRxBwCode(float khz) {
   static const struct { float khz; uint8_t code; } table[] = {
+    { 14.9f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_14_9 }, { 19.2f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_19_2 },
+    { 21.3f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_23_1 }, { 29.8f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_29_8 },
     { 38.5f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_38_5 }, { 59.5f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_59_5 },
     { 76.9f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_76_9 }, { 92.6f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_92_6 },
     { 119.0f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_119_0 }, { 153.8f, RADIOLIB_LR2021_GFSK_OOK_RX_BW_153_8 },
@@ -248,7 +250,7 @@ int16_t CustomLR2021::fskStart(float fMHz, float kbps, float devKHz, float rxbwK
   // setGfskModulationParams() retunes to its cached (mesh) frequency
   if (state == RADIOLIB_ERR_NONE) state = setRfFrequency((uint32_t)(fMHz * 1000000.0f + 0.5f));
   if (state == RADIOLIB_ERR_NONE) {
-    state = setGfskPacketParams(32, preDetBits ? preDetBits : (noPreamble ? 0 : 16), false, false, RADIOLIB_LR2021_GFSK_OOK_ADDR_FILT_DISABLED,
+    state = setGfskPacketParams(32, preDetBits ? preDetBits : (noPreamble ? 0 : 16), fsk_long_preamble, false, RADIOLIB_LR2021_GFSK_OOK_ADDR_FILT_DISABLED,
                                 RADIOLIB_LR2021_GFSK_OOK_PACKET_FORMAT_FIXED, pktLen, RADIOLIB_LR2021_GFSK_OOK_CRC_OFF, 0);
   }
   if (state == RADIOLIB_ERR_NONE) {
@@ -652,6 +654,43 @@ int CustomLR2021::linkRead(uint8_t* buf, uint8_t max, float* rssi) {
   if (rssi) *rssi = sync;
   linkRx();
   return n;
+}
+
+int16_t CustomLR2021::rssiSweep(float f0MHz, float stepKHz, uint8_t n, uint32_t dwellUs, int8_t* avg, int8_t* mx, uint32_t* tookUs) {
+  int16_t state = standby();
+  if (state != RADIOLIB_ERR_NONE) return state;
+  // always calibrate first: on 2 Dec every sweep that skipped it (already done for this frequency) read
+  // nothing on any channel; the datasheet doesn't say why
+  _cal_fsk_mhz = 0;
+  state = calibrateFor(f0MHz + stepKHz * n / 2000.0f);
+  if (state != RADIOLIB_ERR_NONE) return state;
+  _fsk_active = true;
+  state = setPacketType(RADIOLIB_LR2021_PACKET_TYPE_GFSK);
+  if (state == RADIOLIB_ERR_NONE)
+    state = setGfskModulationParams(1600, RADIOLIB_LR2021_GFSK_BPSK_FLRC_OOK_SHAPING_NONE, gfskRxBwCode(19.2f), 4800);
+  // each measurement ends in the fallback mode: one that keeps the crystal running (the default, standby
+  // on the RC oscillator, stops the counter the clock correction reads)
+  if (state == RADIOLIB_ERR_NONE) state = setRxTxFallbackMode(RADIOLIB_LR2021_FALLBACK_MODE_STBY_XOSC);
+  uint32_t t0 = micros();
+  for (uint8_t i = 0; i < n && state == RADIOLIB_ERR_NONE; i++) {
+    state = setRfFrequency((uint32_t)((f0MHz + i * stepKHz / 1000.0f) * 1000000.0f + 0.5f));
+    if (state != RADIOLIB_ERR_NONE) break;
+    clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
+    state = setCca(dwellUs * 32, 0xFF);
+    if (state != RADIOLIB_ERR_NONE) break;
+    // the chip raises Timeout when the measurement is done (a command sent before that fails)
+    uint32_t t1 = micros();
+    delayMicroseconds(dwellUs);
+    while (!(getIrqStatus() & RADIOLIB_LR2021_IRQ_TIMEOUT) && micros() - t1 < dwellUs + 5000) { }
+    float lo = 0, hi = 0, av = 0;
+    state = getCcaResult(&lo, &hi, &av);
+    avg[i] = (int8_t)(av < -127 ? -127 : av);
+    mx[i] = (int8_t)(hi < -127 ? -127 : hi);
+  }
+  *tookUs = micros() - t0;
+  setRxTxFallbackMode(RADIOLIB_LR2021_FALLBACK_MODE_STBY_RC);   // RadioLib's setting
+  fskStopInternal();
+  return state;
 }
 
 int16_t CustomLR2021::fskStopInternal() {

@@ -4,6 +4,10 @@
 #include "RadioLibWrappers.h"
 #include "../RecentHistory.h"
 #include "../DamagedRx.h"
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+#include "../ClockCal.h"
+#include <InternalFileSystem.h>
+#endif
 
 #ifndef USE_LR2021
 #define USE_LR2021
@@ -394,7 +398,11 @@ public:
     if (cfg.modem > MODEM_OOK) return false;
     if (cfg.modem == MODEM_OOK && (cfg.sync_len > 4 || cfg.ook_pattern_bits < 2 || cfg.ook_pattern_bits > 16)) return false;
     if (_fsk_state == FSK_LISTENING) endFskListen();
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+    _cc_listen = false;   // a clock window sets it again after this returns
+#endif
     _fsk_cfg = cfg;
+    _fsk_no_hold = false;
     _fsk_end = millis() + ms;
     _fsk_ran = 0;
     _fsk_state = FSK_WAITING;
@@ -495,6 +503,9 @@ public:
   }
 
   void loop() override {
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+    ccLoop();
+#endif
     if (_link_up) return;
     if (_fsk_state != FSK_IDLE) {
       fskTick();
@@ -521,9 +532,166 @@ public:
   }
   bool getDamagedFreqError(int32_t* hz) const override { if (_dmg_ferr_ok) *hz = _dmg_ferr; return _dmg_ferr_ok; }
 
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+  // Clock correction: every 10 s the clock's rate trim = -(device clock vs truth)
+  void clockTick(mesh::RTCClock& rtc) override {
+    _cc_rtc = &rtc;
+    uint32_t now = millis();
+    if (!_cc_time_started) ccTimeStart(rtc);
+    if (now - _cc_trim_at < 10000) return;
+    _cc_trim_at = now;
+    int32_t err;
+    if (ccError(&err)) rtc.setRateTrim(-err);
+    // the time, for the next start: in RAM every 10 s (a reset keeps it), in flash every 6 hours (a power cut)
+    if (_cc_time_state >= clockcal::TIME_FLOOR) ccKeep().put(rtc.getCurrentTime(), _cc_time_state);
+    if (_cc_time_state == clockcal::TIME_SET && (_cc_tsave_at == 0 || now - _cc_tsave_at > 6 * 3600000UL)) ccSaveTime(rtc.getCurrentTime());
+  }
+#endif
+
   // Companion/remote CLI: recent TX faults and AGC gain steps. Replies list the newest entries
   // first, as many as fit in REPLY_MAX characters.
   bool handleCommand(const char* command, uint32_t sender_timestamp, char* reply) override {
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+    if (ccCommand(command, reply)) return true;
+#endif
+#if defined(CLOCK_CAL_TEST) && defined(NRF52_PLATFORM)
+    // Clock calibration bench test: '> pre mode_before mode_after | rtc ts lat | rtc ts lat' for
+    // timestamp index 0 (TX done) and 1 (RX done). rtc = RTC1 COUNTER (24 bit, the FreeRTOS tick that
+    // millis() counts) at the moment it ticked; ts = radio crystal ticks from the event to the request;
+    // lat = CPU cycles (64 MHz) from seeing the tick to the read returning, best of 4.
+    // 'set clk.ts init' sets the sources again.
+    if (strncmp(command, "set clk.src ", 12) == 0) {   // 'set clk.src <index> <source>': one timestamp source
+      int idx = 0, src = 0;
+      if (sscanf(&command[12], "%d %d", &idx, &src) != 2 || idx < 0 || idx > 2 || src < 0 || src > 4) {
+        strcpy(reply, "Error: set clk.src <0-2> <0-4>");
+        return true;
+      }
+      if (!_clk_init) clkInit();
+      int16_t st = ((CustomLR2021 *)_radio)->setTimestampSrc((uint8_t)idx, (uint8_t)src);
+      sprintf(reply, "> %d", st);
+      return true;
+    }
+    if (strcmp(command, "get clk.ts") == 0 || strcmp(command, "set clk.ts init") == 0) {
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      if (!_clk_init || command[0] == 's') clkInit();
+      uint8_t m0 = 0, m1 = 0;
+      r->chipStatus(&m0, NULL);
+      int n = sprintf(reply, "> %lu %u", (unsigned long)NRF_RTC1->PRESCALER, m0);
+      uint32_t best_rtc[2], best_ts[2], best_lat[2];
+      for (int idx = 0; idx < 2; idx++) {
+        best_lat[idx] = 0xFFFFFFFF;
+        for (int k = 0; k < 4; k++) {
+          uint32_t ts = 0, lat = 0;
+          uint32_t c = clkSample(idx, &ts, &lat);
+          if (lat < best_lat[idx]) { best_lat[idx] = lat; best_rtc[idx] = c; best_ts[idx] = ts; }
+        }
+      }
+      r->chipStatus(&m1, NULL);
+      n += sprintf(&reply[n], " %u", m1);
+      for (int idx = 0; idx < 2; idx++) {
+        n += sprintf(&reply[n], " | %lu %lu %lu", (unsigned long)best_rtc[idx], (unsigned long)best_ts[idx],
+                     (unsigned long)best_lat[idx]);
+      }
+      return true;
+    }
+    // FLEX pager test: 'set flex <MHz> <sync hex> <minutes> [rxbw kHz] [np|lp] [big]' listens at 1600 bit/s,
+    // +/-4.8 kHz, 8 bytes after the sync word (np: no preamble detection, lp: long preamble mode, big: 48
+    // bytes, read with 'get flex.big <n>'); 'set flex off'; 'get flex.log [since]': '> total;seq rtc ts_sync
+    // ts_free rssi hex'; 'get flex.stat'
+    if (strncmp(command, "set flex ", 9) == 0) {
+      if (strcmp(&command[9], "off") == 0) {
+        stopFskListen();
+        _flex_on = false;
+        strcpy(reply, "OK");
+        return true;
+      }
+      char* e;
+      FskListen cfg;
+      memset(&cfg, 0, sizeof(cfg));
+      cfg.freq = strtod(&command[9], &e);
+      while (*e == ' ') e++;
+      int sl = 0;
+      while (sl < 8 && isxdigit((unsigned char)e[0]) && isxdigit((unsigned char)e[1])) {
+        char h[3] = { e[0], e[1], 0 };
+        cfg.sync[sl++] = (uint8_t)strtoul(h, NULL, 16);
+        e += 2;
+      }
+      uint32_t mins = strtoul(e, &e, 10);
+      float bw = strtod(e, &e);
+      while (*e == ' ') e++;
+      cfg.no_preamble = strncmp(e, "np", 2) == 0;   // 'np': no preamble detection, the sync word alone
+      bool lp = strncmp(e, "lp", 2) == 0;          // 'lp': long preamble mode, preamble then sync detection
+      ((CustomLR2021 *)_radio)->fsk_long_preamble = lp;
+      if (cfg.freq < 150 || sl == 0 || mins == 0) { strcpy(reply, "Error: set flex <MHz> <sync hex> <minutes> [rxbw]"); return true; }
+      cfg.modem = MODEM_GFSK;
+      cfg.kbps = 1.6f;
+      cfg.dev_khz = 4.8f;
+      cfg.rxbw_khz = bw > 0 ? bw : 19.2f;
+      cfg.sync_len = sl;
+      cfg.pkt_len = strstr(e, "big") ? 48 : 8;   // 'big': 48 bytes, through the frame's first data block
+      _flex_len = (uint8_t)cfg.pkt_len;
+      if (!_clk_init) clkInit();
+      _flex_on = true;
+      bool ok = startFskListen(cfg, mins * 60000UL);
+      sprintf(reply, ok ? "OK, %d sync bytes, rxbw %.1f%s" : "Error: listen refused", sl, cfg.rxbw_khz, cfg.no_preamble ? ", no preamble" : lp ? ", long preamble" : "");
+      return true;
+    }
+    // GPS pulses: 'get pps [since]' -> '> total;seq rtc;...' (starts capturing on first use)
+    if (strncmp(command, "get pps", 7) == 0) {
+      PpsLog& l = ppsLog();
+      if (!_pps_on) {
+        pinMode(31, INPUT);
+        attachInterrupt(digitalPinToInterrupt(31), ppsIsr, RISING);
+        _pps_on = true;
+      }
+      uint32_t total = l.total;
+      uint32_t since = command[7] == ' ' ? strtoul(&command[8], NULL, 10) : 0;
+      uint32_t first = total > 32 ? total - 32 : 0;
+      int n = sprintf(reply, "> %lu", (unsigned long)total);
+      for (uint32_t s = since > first ? since : first; s < total; s++) {
+        char entry[24];
+        int k = sprintf(entry, ";%lu %lu", (unsigned long)s, (unsigned long)l.rtc[s % 32]);
+        if (n + k > REPLY_MAX) break;
+        strcpy(&reply[n], entry);
+        n += k;
+      }
+      return true;
+    }
+    if (strcmp(command, "get flex.stat") == 0) {
+      sprintf(reply, "> on %d state %u frames %lu fsk packets %lu listens %lu fail %lu cut %lu",
+              _flex_on, _fsk_state, (unsigned long)_flex_total, (unsigned long)_fsk_packets,
+              (unsigned long)_fsk_listens, (unsigned long)_fsk_fail, (unsigned long)_fsk_cut);
+      return true;
+    }
+    if (strncmp(command, "get flex.big ", 13) == 0) {   // one frame's 48 bytes: '> total;seq rssi hex' (the oldest kept from <seq> on)
+      uint32_t since = strtoul(&command[13], NULL, 10);
+      uint32_t first = _flex_total > FLEX_LOG ? _flex_total - FLEX_LOG : 0;
+      uint32_t s = since > first ? since : first;
+      int n = sprintf(reply, "> %lu", (unsigned long)_flex_total);
+      if (s < _flex_total) {
+        const FlexRec& f = _flex_log[s % FLEX_LOG];
+        n += sprintf(&reply[n], ";%lu %d ", (unsigned long)s, f.rssi);
+        for (int i = 0; i < 48; i++) n += sprintf(&reply[n], "%02x", f.d[i]);
+      }
+      return true;
+    }
+    if (strncmp(command, "get flex.log", 12) == 0) {
+      uint32_t since = command[12] == ' ' ? strtoul(&command[13], NULL, 10) : 0;
+      int n = sprintf(reply, "> %lu", (unsigned long)_flex_total);
+      uint32_t first = _flex_total > FLEX_LOG ? _flex_total - FLEX_LOG : 0;
+      for (uint32_t s = since > first ? since : first; s < _flex_total; s++) {
+        const FlexRec& f = _flex_log[s % FLEX_LOG];
+        char entry[72];
+        int k = snprintf(entry, sizeof(entry), ";%lu %lu %lu %lu %d %02x%02x%02x%02x%02x%02x%02x%02x", (unsigned long)s,
+                         (unsigned long)f.rtc, (unsigned long)f.ts_sync, (unsigned long)f.ts_free, f.rssi,
+                         f.d[0], f.d[1], f.d[2], f.d[3], f.d[4], f.d[5], f.d[6], f.d[7]);
+        if (n + k > REPLY_MAX) break;
+        strcpy(&reply[n], entry);
+        n += k;
+      }
+      return true;
+    }
+#endif
     if (strcmp(command, "get radio.faults") == 0) {
       formatTxFaults(reply);
       return true;
@@ -649,6 +817,7 @@ public:
     // transmit used to cut the transmit's hold short, so the farther repeats were missed.
     static const uint32_t FSK_TX_HOLD_MS = 5000, FSK_RX_HOLD_MS = 1500;
     uint32_t _fsk_hold_until = 0, _fsk_held = 0;
+    bool _fsk_no_hold = false;   // this listen starts as soon as no packet is arriving, repeats due or not
     int _last_tx_len = 0;
     void holdForRepeats(int len, bool sent) {
       uint32_t hop = 1000 + 8 * getEstAirtimeFor(len + 1);
@@ -679,6 +848,9 @@ public:
       if (_fsk_state == FSK_WAITING) {
         if ((int32_t)(_fsk_end - now) <= 20) {   // never got the radio: too late now
           _fsk_held++;
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+          if (_cc_listen && _cc_tw_listen) { _cc_tw_held++; _cc_tw_plan_at = now; }
+#endif
           logEvent('H', 0);
           _fsk_state = FSK_IDLE;
           _fsk_ran = 0;
@@ -687,7 +859,7 @@ public:
         // don't step away from a mesh packet on its way in, or before the last one has been read, or
         // while repeats of a packet just sent or heard are still due
         if (!isInRecvMode() || isIrqPending() || r->isReceiving()) return;
-        if ((int32_t)(_fsk_hold_until - now) > 0) return;
+        if (!_fsk_no_hold && (int32_t)(_fsk_hold_until - now) > 0) return;
         int16_t st = _fsk_cfg.modem == MODEM_ADSB
           ? r->adsbStart(_fsk_cfg.freq, _fsk_cfg.rxbw_khz, _fsk_cfg.thresh_db, _fsk_cfg.gain, _fsk_cfg.thresh_dbm)
           : _fsk_cfg.modem == MODEM_OOK
@@ -707,6 +879,25 @@ public:
           return;
         }
         clearIrqPending();
+#if defined(CLOCK_CAL_TEST) && defined(NRF52_PLATFORM)
+        if (_flex_on) r->setTimestampSrc(2, 3);   // index 2: FSK sync word detected
+#endif
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+        if (_cc_listen) { r->setTimestampSrc(2, 3); _cc_listen_ms = now; }
+        _cc_tw_stats_open = false;
+        _cc_rx_open = _cc_listen;
+        if (_cc_rx_open) _cc_rx0 = r->fskStats();
+        if (_cc_listen && _cc_tw_listen) {   // a frame-0 listen: how late it started, and how long before the sync
+          uint32_t up = millis();
+          _cc_tw_delay = now - _cc_tw_q_ms;
+          if (_cc_tw_delay > _cc_tw_delay_max) _cc_tw_delay_max = _cc_tw_delay;
+          _cc_tw_setup = up - now;
+          _cc_tw_lead = (int32_t)(_cc_tw_sync_ms - up);
+          if (_cc_tw_lead < 60) _cc_tw_tight++;
+          _cc_tw_stats0 = r->fskStats();
+          _cc_tw_stats_open = true;
+        }
+#endif
         _fsk_state = FSK_LISTENING;
         _fsk_started = now;
         _fsk_listens++;
@@ -739,7 +930,31 @@ public:
           if ((int32_t)(now - _fsk_end) >= 0) endFskListen();
           return;
         }
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+        if (_cc_listen) {   // a FLEX frame for the clock: never the app's
+          ccCatch(r, &rssi);
+          r->fskRearm();
+          if (!_cc_listen || (int32_t)(now - _fsk_end) >= 0) endFskListen();
+          return;
+        }
+#endif
+#if defined(CLOCK_CAL_TEST) && defined(NRF52_PLATFORM)
+        FlexRec fr;
+        if (_flex_on) {
+          fr.rtc = clkSample(2, &fr.ts_sync);   // ticks since this packet's sync word, at an RTC1 tick
+          r->readTimestamp(0, &fr.ts_free);     // the count since 'clk.ts init', just after
+        }
+#endif
         rs = r->fskRead(p.data, p.len, &rssi);
+#if defined(CLOCK_CAL_TEST) && defined(NRF52_PLATFORM)
+        if (_flex_on && rs == RADIOLIB_ERR_NONE) {
+          memset(fr.d, 0, sizeof(fr.d));
+          memcpy(fr.d, p.data, p.len < sizeof(fr.d) ? p.len : sizeof(fr.d));
+          fr.rssi = (int8_t)rssi;
+          _flex_log[_flex_total % FLEX_LOG] = fr;
+          _flex_total++;
+        }
+#endif
         if (rs == RADIOLIB_ERR_CRC_MISMATCH) _fsk_bad++;
         if (rs == RADIOLIB_ERR_NONE) {
           p.rssi = (int16_t)rssi;
@@ -759,10 +974,34 @@ public:
 
     void endFskListen() {
       ((CustomLR2021 *)_radio)->fskStop();
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+      if (_cc_rx_open) {   // what the chip saw during this clock listen
+        CustomLR2021::FskStats f = ((CustomLR2021 *)_radio)->fskStats();
+        _cc_rx_pre = f.preambles - _cc_rx0.preambles; _cc_rx_sok = f.sync_ok - _cc_rx0.sync_ok;
+        _cc_rx_sf = f.sync_fail - _cc_rx0.sync_fail;
+        _cc_rx_ms = millis() - _fsk_started;
+        _cc_rx_err = ((CustomLR2021 *)_radio)->chipErrors();
+        _cc_rx_n++;
+        if (_cc_rx_sok == 0 && _cc_rx_pre >= 20) _cc_rx_nosync++;   // signal there, the sync word never matched
+        _cc_rx_open = false;
+      }
+      if (_cc_tw_stats_open) {   // what the chip saw during a frame-0 listen
+        CustomLR2021::FskStats f = ((CustomLR2021 *)_radio)->fskStats();
+        _cc_tw_l_pre = f.preambles - _cc_tw_stats0.preambles; _cc_tw_l_sok = f.sync_ok - _cc_tw_stats0.sync_ok;
+        _cc_tw_l_sfail = f.sync_fail - _cc_tw_stats0.sync_fail;
+        _cc_tw_pre += _cc_tw_l_pre; _cc_tw_sok += _cc_tw_l_sok; _cc_tw_sfail += _cc_tw_l_sfail;
+        if (_cc_tw_l_pre) _cc_tw_with_pre++;
+        if (_cc_tw_l_sok) _cc_tw_with_sok++;
+        _cc_tw_stats_open = false;
+      }
+#endif
       finishFsk(millis(), true);
     }
 
     void finishFsk(uint32_t now, bool restart) {
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+      _cc_listen = false;
+#endif
       _fsk_ran = now - _fsk_started;
       if (restart) logEvent('l', (uint16_t)(_fsk_ran > 60000 ? 60000 : _fsk_ran));
       if (_fsk_ran == 0) _fsk_ran = 1;
@@ -880,6 +1119,825 @@ public:
     RecentHistory<RxFreq, RX_FREQ_LOG> _rx_freqs;
     int32_t _last_ferr = 0, _dmg_ferr_new = 0, _dmg_ferr = 0;
     bool _last_ferr_ok = false, _dmg_ferr_new_ok = false, _dmg_ferr_ok = false;
+    bool _clk_init = false;   // CLOCK_CAL_TEST
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+    // ---- Clock correction (helpers/ClockCal.h, docs/clock_calibration.md)
+    // Timestamp index 0 has no event source: it counts the radio crystal from when it was set, through TX,
+    // RX and retunes (bench 1 Dec: no breaks in 100+ transmits and FSK listens), as long as index 1 has a
+    // source (ccSources). Read right at a device tick every 30 s, it is the flywheel. Index 2 times FLEX
+    // frames' sync words.
+    clockcal::Flywheel _cc_fly;
+    clockcal::MeshMedian _cc_mesh;
+    clockcal::FlexFit _cc_flex;
+    clockcal::SlowOffset _cc_slow;
+    mesh::RTCClock* _cc_rtc = NULL;
+    bool _cc_started = false, _cc_listen = false;
+    uint8_t _cc_cap = clockcal::SRC_MESH;   // the highest reference allowed (FLEX only with a channel)
+    uint8_t _cc_every = 20;                 // minutes between FLEX windows once locked
+    float _cc_flex_mhz = 0, _cc_mesh_mhz = 0;
+    uint32_t _cc_read_at = 0, _cc_min_at = 0, _cc_trim_at = 0, _cc_saved_at = 0;
+    uint32_t _cc_win_at = 0, _cc_win_due = 0, _cc_listen_ms = 0;
+    int32_t _cc_mesh_ppb = 0, _cc_flex_ppb = 0, _cc_saved_val = 0;
+    int _cc_mesh_n = 0;
+    bool _cc_flex_ok = false;
+    uint32_t _cc_windows = 0, _cc_catches = 0, _cc_rejects = 0, _cc_acq = 0;
+    int8_t _cc_last_rssi = 0;
+    uint32_t _cc_irqs = 0, _cc_read_err = 0, _cc_acq_catches = 0;
+    uint8_t _cc_acq_miss = 0;
+    int16_t _cc_last_err = 0;
+    // FLEX speed codes (ccCode, as decoded; on air each is sent inverted, ahead of the inverted A6C6AAAA). The sync
+    // word must include it: with A6C6AAAA alone (4 bytes) the chip caught nothing on 1 Dec while the
+    // 6-byte word caught ~50 frames in 5 minutes and an SDR saw the frames. Lock-on tries each in turn.
+    static uint16_t ccCode(uint8_t i) { static const uint16_t c[5] = { 0xB068, 0x870C, 0x7B18, 0xDEA0, 0x4C7C }; return c[i % 5]; }
+    uint8_t _cc_code = 0;            // index of the speed code of the code listened for
+    bool _cc_code_known = false;     // it caught frames on this channel before this boot (saved)
+    uint8_t _cc_code_saved = 0xFF;
+    int8_t _cc_win_phase = -1;       // the first frame (of 32) the open window covers; -1: not an aimed window
+    bool _cc_win_hit = false;
+    uint32_t _cc_win_listens = 0, _cc_win_cut = 0;   // the listen counters when the window was asked for
+    // frames an aimed window covers: on 1 Dec 3 single-frame windows in a row found empty slots
+    static constexpr int CC_SPAN = 3;
+    // The time from FLEX (docs/clock_calibration.md). Each kept catch's cycle and frame say when in the hour
+    // it was sent; frame 0 of a cycle can also carry the date, time and zone. What the frame number may do
+    // depends on what is known of the clock (clockcal::TimeState). A move of more than CC_TIME_DEAD_US is
+    // made; one frame is enough for a move forward of up to CC_TIME_ONE_FWD_S or back of up to
+    // CC_TIME_HOLD_S, anything bigger waits for a second frame that agrees.
+    static constexpr int CC_WORDS_LEN = 48;          // bytes after the sync word, through block 0
+    static constexpr int32_t CC_TIME_DEAD_US = 3000;
+    static constexpr int32_t CC_TIME_ONE_FWD_S = 300;
+    static constexpr int32_t CC_TIME_HOLD_S = 5;     // back by up to this: the clock stands still; more: it steps back
+    uint8_t _cc_time_state = clockcal::TIME_UNSET;
+    bool _cc_time_started = false, _cc_time_restoring = false;
+    bool _cc_time_hour_ok = false;   // the hour came from outside or from time words (not only carried over a reset)
+    uint32_t _cc_tsave_at = 0;
+    uint32_t _cc_tw_plan_at = 0;
+    uint32_t _cc_tw_due = 0;         // a listen for frame 0 of a cycle (time words) is planned for then
+    bool _cc_tw_listen = false, _cc_tw_ok = false, _cc_more = false;
+    uint32_t _cc_tw_listens = 0, _cc_tw_frames = 0, _cc_tw_read = 0, _cc_tw_sets = 0, _cc_tw_wait = 0, _cc_tw_bad = 0;
+    int64_t _cc_tw_prev_us = 0, _cc_tw_prev_t = 0;   // the last frame's time words, waiting for one that agrees
+    bool _cc_tw_prev = false;
+    int64_t _cc_tw_last_us = 0;      // the last time words read (UTC at their frame's start)
+    uint32_t _cc_tw_last_ms = 0;
+    int64_t _cc_tw_err_us = 0;
+    clockcal::FlexTimeWords _cc_tw_w = {};   // the last frame's words, as read
+    uint8_t _cc_tw_w_cyc = 0;
+    uint32_t _cc_tw_part = 0;
+    // frame-0 listens, for finding out why they miss
+    static constexpr uint32_t CC_TW_LEAD_MS = 400;   // queued this long before the frame's sync stamp
+    static constexpr uint32_t CC_TW_LEN_MS = 900;
+    static constexpr uint32_t CC_NEED_WIN_MS = 120000UL;
+    static constexpr uint32_t CC_GIVE_UP_MS = 24UL * 3600000UL;
+    uint32_t _cc_quiet_from = 0;   // lock-on has been trying since then (millis)
+    static constexpr uint32_t CC_TW_RELAXED_MS = 64UL * 60000UL;   // 16 cycles: the next listen falls one cycle later in the hour
+    uint32_t _cc_tw_urgent = 0;
+    uint32_t _cc_tw_q_ms = 0, _cc_tw_sync_ms = 0, _cc_tw_delay = 0, _cc_tw_delay_max = 0, _cc_tw_setup = 0;
+    int32_t _cc_tw_lead = 0;
+    uint32_t _cc_tw_tight = 0, _cc_tw_held = 0, _cc_tw_irq = 0, _cc_tw_rej = 0, _cc_tw_skip = 0;
+    uint32_t _cc_tw_pre = 0, _cc_tw_sok = 0, _cc_tw_sfail = 0, _cc_tw_l_pre = 0, _cc_tw_l_sok = 0, _cc_tw_l_sfail = 0;
+    uint32_t _cc_tw_with_pre = 0, _cc_tw_with_sok = 0;
+    CustomLR2021::FskStats _cc_tw_stats0 = {};
+    bool _cc_tw_stats_open = false;
+    // every clock listen: what the chip counted, and its error flags after
+    CustomLR2021::FskStats _cc_rx0 = {};
+    bool _cc_rx_open = false;
+    uint32_t _cc_rx_pre = 0, _cc_rx_sok = 0, _cc_rx_sf = 0, _cc_rx_ms = 0, _cc_rx_n = 0, _cc_rx_nosync = 0;
+    uint16_t _cc_rx_err = 0;
+    bool _cc_tw_all = false;   // bench: keep listening for frame 0 every cycle (not saved)
+    uint8_t _cc_zone = 0xFF;         // the last zone word (table A-19 code), 0xFF: none
+    bool _cc_zone_std = true;
+    bool _cc_time_on = false;
+    int8_t _cc_time_net = 18;        // the network's clock minus UTC, seconds (GPS time: 18)
+    bool _cc_num_have = false, _cc_time_have = false;
+    int64_t _cc_num_t = 0;           // the last numbered frame: its radio count, number in the hour, segment
+    int32_t _cc_num = 0;
+    uint32_t _cc_num_seg = 0;
+    uint8_t _cc_time_cycle = 0, _cc_time_frame = 0;
+    int64_t _cc_time_ahead_us = 0;   // the clock against the last frame's number, before any move
+    uint32_t _cc_time_ms = 0;
+    uint32_t _cc_time_sets = 0, _cc_time_far = 0, _cc_time_odd = 0, _cc_time_bad = 0, _cc_time_wait = 0;
+    int64_t _cc_time_moved_ms = 0;
+
+    struct CcSaved { uint32_t magic; uint8_t cap, every, src, time; float flex_mhz; int32_t slow; };
+    static const uint32_t CC_MAGIC = 0x434C4B31;   // "CLK1"
+
+    void ccLoad() {
+      using namespace Adafruit_LittleFS_Namespace;
+      File f = InternalFS.open("/clkcal", FILE_O_READ);
+      if (!f) return;
+      CcSaved v;
+      if (f.read((uint8_t*)&v, sizeof(v)) == (int)sizeof(v) && v.magic == CC_MAGIC) {
+        _cc_cap = v.cap <= clockcal::SRC_FLEX ? v.cap : clockcal::SRC_MESH;
+        _cc_every = v.every >= 2 ? v.every : 20;
+        _cc_flex_mhz = v.flex_mhz;
+        _cc_time_on = (v.time & 0x80) != 0;                       // 0 from an older build: off, 18 s
+        _cc_time_net = (v.time & 0x7F) ? (int8_t)((v.time & 0x7F) - 64) : 18;
+        if ((v.src >> 4) >= 1 && (v.src >> 4) <= 5) {   // the speed code that caught frames here (none from an older build)
+          _cc_code = _cc_code_saved = (v.src >> 4) - 1;
+          _cc_code_known = true;
+        }
+        v.src &= 0x0F;
+        if (v.src >= clockcal::SRC_MESH && v.slow > -clockcal::MAX_SLOW_PPB && v.slow < clockcal::MAX_SLOW_PPB) {
+          _cc_slow.set(v.slow, v.src);   // the last offset, until this boot measures its own
+          _cc_saved_val = v.slow;
+        }
+      }
+      f.close();
+    }
+    void ccSave() {
+      using namespace Adafruit_LittleFS_Namespace;
+      bool code = _cc_catches > 0 || _cc_code_known;
+      _cc_code_saved = code ? _cc_code : 0xFF;
+      CcSaved v = { CC_MAGIC, _cc_cap, _cc_every,
+                    (uint8_t)((_cc_slow.have() ? _cc_slow.source() : 0) | (code ? (_cc_code + 1) << 4 : 0)),
+                    (uint8_t)((_cc_time_on ? 0x80 : 0) | ((_cc_time_net + 64) & 0x7F)), _cc_flex_mhz,
+                    _cc_slow.value() };
+      InternalFS.remove("/clkcal");
+      File f = InternalFS.open("/clkcal", FILE_O_WRITE);
+      if (!f) return;
+      f.write((const uint8_t*)&v, sizeof(v));
+      f.close();
+      _cc_saved_at = millis();
+      _cc_saved_val = v.slow;
+    }
+
+    // Index 0 without a source counts the crystal from when it was set, but only while another index has a
+    // source (bench 1 Dec: index 0 alone read the same value 30 s apart). Index 1 is TX done: transmits
+    // don't disturb index 0.
+    void ccSources(CustomLR2021* r) {
+      r->setTimestampSrc(0, 0);
+      r->setTimestampSrc(1, 1);
+    }
+
+    // reads index idx right after a device tick (RTC1, 1024 Hz); returns that tick's count
+    uint32_t ccSample(uint8_t idx, uint32_t* ts) {
+      uint32_t c0 = NRF_RTC1->COUNTER, c;
+      while ((c = NRF_RTC1->COUNTER) == c0) { }
+      ((CustomLR2021 *)_radio)->readTimestamp(idx, ts);
+      return c;
+    }
+
+    // device clock vs truth (ppb): the flywheel plus the slow offset in use (0 when it's the radio alone)
+    bool ccError(int32_t* err) const {
+      if (_cc_cap == clockcal::SRC_NONE || !_cc_fly.valid()) return false;
+      int32_t slow = _cc_cap >= clockcal::SRC_MESH && _cc_slow.have() ? _cc_slow.value() : 0;
+      *err = _cc_fly.ppb() + slow;
+      return true;
+    }
+
+    void ccLoop() {
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      uint32_t now = millis();
+      if (!_cc_started) {
+        _cc_started = true;
+        ccLoad();
+        ccSources(r);
+        _cc_read_at = now - 30000;
+        _cc_min_at = now;
+      }
+      if (!r->isFskActive() && !_link_up) _cc_mesh_mhz = r->getFreqMHz();
+      if (now - _cc_read_at >= 30000) {
+        _cc_read_at = now;
+        uint32_t ts;
+        uint32_t ticks = ccSample(0, &ts);
+        uint32_t breaks = _cc_fly.breaks();
+        _cc_fly.add(ticks, ts);
+        if (_cc_fly.breaks() != breaks) {
+          // a chip reset may have changed the source: set it again (that restarts the count), then a new base
+          ccSources(r);
+          ticks = ccSample(0, &ts);
+          _cc_fly.anchor(ticks, ts);
+        }
+      }
+      if (now - _cc_min_at >= 60000) {
+        _cc_min_at = now;
+        ccMinute(now);
+      }
+      ccFlexWindow(now);
+    }
+
+    // once a minute: the references, the slow offset
+    void ccMinute(uint32_t now) {
+      _cc_mesh_n = _cc_mesh.median(now, 3600000UL, _cc_mesh_mhz, &_cc_mesh_ppb);
+      _cc_flex.expire(now, 4 * 3600000UL);
+      int32_t f = 0;
+      _cc_flex_ok = _cc_flex.ppb(&f) && f > -clockcal::MAX_SLOW_PPB && f < clockcal::MAX_SLOW_PPB;
+      if (_cc_flex_ok) _cc_flex_ppb = f;
+      bool mesh_ok = _cc_mesh_n >= 5 && _cc_mesh_ppb > -clockcal::MAX_SLOW_PPB && _cc_mesh_ppb < clockcal::MAX_SLOW_PPB;
+      if (_cc_cap >= clockcal::SRC_FLEX && _cc_flex_ok) _cc_slow.update(_cc_flex_ppb, clockcal::SRC_FLEX);
+      else if (_cc_cap >= clockcal::SRC_MESH && mesh_ok) _cc_slow.update(_cc_mesh_ppb, clockcal::SRC_MESH);
+      // keep the offset across reboots: when it moved 20 ppb from the saved one, at most every 6 hours
+      if (_cc_catches > 0 && _cc_code != _cc_code_saved) ccSave();   // the speed code that works here, for the next boot
+      int32_t d = _cc_slow.value() - _cc_saved_val;
+      if ((_cc_slow.have() && (d > 20 || d < -20) && (_cc_saved_at == 0 || now - _cc_saved_at > 6 * 3600000UL)))
+        ccSave();
+    }
+
+    // FLEX windows: while not locked, a 15 s listen every 10 minutes (backing off to 160 when they hear nothing); once locked, ~4 s around three
+    // predicted frame every _cc_every minutes. Only when nothing else uses the FSK listen; the mesh comes
+    // first (the listen waits for a quiet radio, a transmit ends it).
+    void ccFlexWindow(uint32_t now) {
+      if (_fsk_state == FSK_IDLE) _cc_listen = false;   // a window that never got the radio, or failed to start
+      if (_cc_cap < clockcal::SRC_FLEX || _cc_flex_mhz <= 0 || _link_up || !_cc_fly.valid()) return;
+      if (_fsk_state != FSK_IDLE) return;
+      bool locked = _cc_flex.count() > 0 && now - _cc_flex.lastMillis() < 2 * 3600000UL;
+      if (locked) {
+        _cc_quiet_from = now ? now : 1;
+        ccWordsWindow(now);
+        if (_fsk_state != FSK_IDLE) return;
+      }
+      if (_cc_win_due == 0) {   // plan the next window
+        if (!locked) {
+          if (_cc_catches != _cc_acq_catches) { _cc_acq_catches = _cc_catches; _cc_acq_miss = 0; }
+          // A repeater doesn't move. A channel that has never given a frame here and gives none in a day
+          // of tries has nothing on it: FLEX switches itself off (the channel is kept, 'get clk.flex' says
+          // so, 'set clk.flex' starts again). One that has worked here is tried once a day after that.
+          if (_cc_quiet_from == 0) _cc_quiet_from = now ? now : 1;
+          bool day = now - _cc_quiet_from > CC_GIVE_UP_MS;
+          if (day && _cc_catches == 0 && !_cc_code_known) {
+            _cc_flex_mhz = -_cc_flex_mhz;
+            ccSave();
+            return;
+          }
+          // A channel's traffic repeats each minute (32 frames), and on a quiet one most of it sits in a few
+          // frames of the 32, so a lock-on listen lasts a minute (it ends at the first frame caught). 15 s
+          // listens missed often on 2 Dec, and a speed code got one try per round.
+          // The speed code isn't known: each listen is the next code; after all five the wait is 10 minutes,
+          // doubling after each round that heard nothing (to 160): a channel that has gone quiet costs little.
+          // Known (it has caught frames here, this boot or before: a channel's kind of frame doesn't
+          // change): the same waits with that code alone.
+          bool known = _cc_catches > 0 || _cc_code_known;
+          uint8_t m = _cc_acq_miss;
+          uint32_t wait = (!known && _cc_code != 4) ? 75000UL : (600000UL << (m < 4 ? m : 4)) + 15000UL;
+          if (day) wait = CC_GIVE_UP_MS;
+          if (_cc_win_at && now - _cc_win_at < wait) return;
+          if (_cc_win_at && _cc_catches == _cc_acq_catches) {   // the last lock-on heard nothing
+            if (known) { if (_cc_acq_miss < 200) _cc_acq_miss++; }
+            else {
+              _cc_code = (_cc_code + 1) % 5;
+              if (_cc_code == 0) _cc_acq_miss++;
+            }
+          }
+          ccOpen(60000);   // all 32 frames of the minute
+          _cc_acq++;
+          return;
+        }
+        if (_cc_win_phase >= 0) {   // the last aimed window heard nothing: all its frames were empty
+          // (a window that never got the radio, or was cut short by a transmit, says nothing about them)
+          if (!_cc_win_hit && _fsk_listens != _cc_win_listens && _fsk_cut == _cc_win_cut)
+            for (int j = 0; j < CC_SPAN; j++) _cc_flex.score((_cc_win_phase + j) % clockcal::FlexFit::PHASES, false);
+          _cc_win_phase = -1;
+        }
+        // a clock that needs the time can't aim at frame 0 until a frame has given its number: until then
+        // a window every 2 minutes (a caught frame's number can be unreadable)
+        bool numbered = _cc_num_have && _cc_num_seg == _cc_fly.segment();
+        uint32_t every_ms = (ccNeedTime() && !numbered) ? CC_NEED_WIN_MS : (uint32_t)_cc_every * 60000UL;
+        if (now - _cc_win_at < every_ms) return;
+        uint32_t ts;
+        ccSample(0, &ts);
+        int64_t rnow = _cc_fly.unwrap(ts);
+        int64_t next;
+        int phase;
+        // the soonest of the frames that have carried traffic most often (up to a minute ahead)
+        if (!_cc_flex.nextBest(rnow + 3 * 32000000LL, &next, &phase, CC_SPAN)) return;
+        _cc_win_phase = (int8_t)phase;
+        _cc_win_hit = false;
+        uint32_t in_ms = (uint32_t)((next - rnow) / 32000);   // radio ticks to ms (ppm don't matter here)
+        _cc_win_due = millis() + in_ms - 100;                 // open 100 ms before the sync is due
+        if (_cc_win_due == 0) _cc_win_due = 1;
+        return;
+      }
+      if ((int32_t)(now - _cc_win_due) < 0) return;
+      _cc_win_due = 0;
+      ccOpen((CC_SPAN - 1) * 1875 + 250);
+    }
+
+    void ccOpen(uint32_t ms, bool words = false) {
+      FskListen cfg;
+      memset(&cfg, 0, sizeof(cfg));
+      cfg.freq = _cc_flex_mhz;
+      cfg.modem = MODEM_GFSK;
+      cfg.kbps = 1.6f;
+      cfg.dev_khz = 4.8f;
+      cfg.rxbw_khz = 19.2f;
+      // every FLEX frame's first sync (1600 bit/s 2FSK whatever the frame's speed): the speed code then
+      // A6C6AAAA, sent inverted (high tone = 1 on air is the inverse); after it the code and A6C6 again
+      uint16_t code = (uint16_t)~ccCode(_cc_code);
+      uint8_t sync[6] = { (uint8_t)(code >> 8), (uint8_t)code, 0x59, 0x39, 0x55, 0x55 };
+      memcpy(cfg.sync, sync, 6);
+      cfg.sync_len = 6;
+      cfg.pkt_len = words ? CC_WORDS_LEN : 8;   // words: on through the frame's first data block
+      if (!words) { _cc_win_listens = _fsk_listens; _cc_win_cut = _fsk_cut; }
+      if (!startFskListen(cfg, ms)) return;
+      _cc_listen = true;
+      _cc_tw_listen = words;
+      _cc_more = false;
+      if (words) { _cc_tw_listens++; return; }   // not one of the clock's windows: their timing stays as it was
+      _cc_win_at = millis();
+      _cc_windows++;
+    }
+
+    // a frame heard: the radio count at its sync word, on the flywheel's time base
+    void ccCatch(CustomLR2021* r, float* rssi) {
+      uint32_t since = 0, free = 0;
+      r->readTimestamp(2, &since);   // ticks since the sync word
+      r->readTimestamp(0, &free);    // the flywheel count now (a few us later: 1 SPI command)
+      uint8_t d[CC_WORDS_LEN];
+      uint8_t len = _fsk_cfg.pkt_len <= sizeof(d) ? (uint8_t)_fsk_cfg.pkt_len : (uint8_t)sizeof(d);
+      _cc_irqs++;
+      if (_cc_tw_listen) _cc_tw_irq++;
+      int16_t rs = r->fskRead(d, len, rssi);
+      if (rs != RADIOLIB_ERR_NONE) { _cc_read_err++; _cc_last_err = rs; return; }
+      _cc_last_rssi = (int8_t)*rssi;
+      if (!ccFrameLooksRight(d, ccCode(_cc_code))) { _cc_rejects++; if (_cc_tw_listen) _cc_tw_rej++; return; }
+      int64_t t = _cc_fly.unwrap(free) - (int64_t)since;
+      if (_cc_flex.add(t, _cc_fly.segment(), millis())) {
+        _cc_catches++;
+        int ph = _cc_flex.phaseOf(t);
+        if (!_cc_tw_listen) {
+          if (_cc_win_phase >= 0 && !_cc_win_hit)   // the window's frames before this one were empty
+            for (int j = _cc_win_phase; j % clockcal::FlexFit::PHASES != ph && j < _cc_win_phase + CC_SPAN; j++)
+              _cc_flex.score(j % clockcal::FlexFit::PHASES, false);
+          _cc_flex.score(ph, true);
+          _cc_win_hit = true;
+        }
+        uint8_t cyc = 0, frm = 0;
+        bool numbered = ccTime(&d[4], t, &cyc, &frm);
+        if (numbered && len >= CC_WORDS_LEN && frm == 0) ccWords(d, t, cyc);
+        // one catch per window is all it needs, unless a move of the clock waits for a second frame
+        if (!_cc_more) _cc_listen = false;
+        else if (!_cc_tw_listen && _cc_every > 1)   // and the next window comes soon, not in 20 minutes
+          _cc_win_at = millis() - (uint32_t)_cc_every * 60000UL + 20000UL;
+      } else {
+        _cc_rejects++;
+      }
+    }
+
+    static clockcal::TimeKeep& ccKeep() { return clockcal::timeKeep(); }
+    static CustomLR2021Wrapper*& ccSelf() { static CustomLR2021Wrapper* w = NULL; return w; }
+    // something set the clock (the console, GPS, a companion): it is as good as what set it
+    static void ccClockSet(uint32_t unix_s) {
+      CustomLR2021Wrapper* w = ccSelf();
+      if (!w || w->_cc_time_restoring) return;
+      if (unix_s >= clockcal::TIME_MIN_SANE) {
+        w->_cc_time_state = clockcal::TIME_SET;
+        w->_cc_time_hour_ok = true;
+        ccKeep().put(unix_s, clockcal::TIME_SET);
+      } else {   // set to nothing (clkreboot): forget what was kept, too
+        w->_cc_time_state = clockcal::TIME_UNSET;
+        w->_cc_time_hour_ok = false;
+        ccKeep().clear();
+        InternalFS.remove("/clktime");
+      }
+      w->_cc_tw_prev = false;
+    }
+    // At start: a clock that starts from nothing takes the time kept in RAM through the reset (then it is
+    // behind by the reset: TIME_FLOOR), or else the last time saved to flash (then it is behind by nobody
+    // knows what: the clock won't read earlier than it has, but the hour is unknown).
+    void ccTimeStart(mesh::RTCClock& rtc) {
+      using namespace Adafruit_LittleFS_Namespace;
+      _cc_time_started = true;
+      ccSelf() = this;
+      clockcal::onClockSet = &ccClockSet;
+      int64_t ms;
+      if (!rtc.getTimeMs(&ms)) return;   // not a clock that counts time itself
+      uint32_t now_s = rtc.getCurrentTime();
+      if (now_s >= clockcal::TIME_MIN_SANE) { _cc_time_state = clockcal::TIME_SET; _cc_time_hour_ok = true; return; }
+      _cc_time_restoring = true;
+      clockcal::TimeKeep& k = ccKeep();
+      if (k.good() && k.unix_s >= clockcal::TIME_MIN_SANE) {
+        rtc.setCurrentTime(k.unix_s);
+        _cc_time_state = clockcal::TIME_FLOOR;
+      } else {
+        uint32_t saved[2] = { 0, 0 };
+        File f = InternalFS.open("/clktime", FILE_O_READ);
+        if (f) {
+          if (f.read((uint8_t*)saved, sizeof(saved)) == (int)sizeof(saved) && saved[0] == clockcal::TimeKeep::MAGIC &&
+              saved[1] >= clockcal::TIME_MIN_SANE) rtc.setCurrentTime(saved[1]);
+          f.close();
+        }
+      }
+      _cc_time_restoring = false;
+    }
+    void ccSaveTime(uint32_t unix_s) {
+      using namespace Adafruit_LittleFS_Namespace;
+      _cc_tsave_at = millis();
+      if (_cc_tsave_at == 0) _cc_tsave_at = 1;
+      uint32_t v[2] = { clockcal::TimeKeep::MAGIC, unix_s };
+      InternalFS.remove("/clktime");
+      File f = InternalFS.open("/clktime", FILE_O_WRITE);
+      if (!f) return;
+      f.write((const uint8_t*)v, sizeof(v));
+      f.close();
+    }
+
+    // the clock (unix us) at radio count t (a sync word's stamp), read at a device tick
+    bool ccClockAt(int64_t t, int64_t* at_us) {
+      int64_t ms;
+      uint32_t ts;
+      if (!_cc_rtc) return false;
+      ccSample(0, &ts);
+      if (!_cc_rtc->getTimeMs(&ms)) return false;
+      *at_us = ms * 1000 - (_cc_fly.unwrap(ts) - t) / 32;
+      return true;
+    }
+    // moves the clock by us: a little back by standing still, anything else at once
+    bool ccMove(int64_t us) {
+      int64_t ms = (us + (us < 0 ? -500 : 500)) / 1000;
+      bool ok = (ms >= -(int64_t)CC_TIME_HOLD_S * 1000 && ms <= 60000) ? _cc_rtc->adjustMs((int32_t)ms) : _cc_rtc->stepMs(ms);
+      if (ok) _cc_time_moved_ms += ms;
+      return ok;
+    }
+
+    // A kept catch's frame info word (cycle, frame): the clock against the time the number says, and the
+    // clock moved to it when asked. t = the radio count at the sync word. False when the word can't be read.
+    bool ccTime(const uint8_t* word, int64_t t, uint8_t* cyc_out, uint8_t* frm_out) {
+      uint8_t cyc, frm;
+      if (!clockcal::flexFrameInfo(word, &cyc, &frm)) { _cc_time_bad++; return false; }
+      *cyc_out = cyc;
+      *frm_out = frm;
+      int32_t num = cyc * 128 + frm;
+      // the frames counted since the last numbered frame must match the numbers
+      bool agrees = true, second = false;
+      if (_cc_num_have && _cc_num_seg == _cc_fly.segment()) {
+        const int32_t H = clockcal::FLEX_HOUR_FRAMES;
+        int64_t n = llround((double)(t - _cc_num_t) / clockcal::FlexFit::PERIOD);
+        agrees = (int32_t)(((_cc_num + n) % H + H) % H) == num;
+        second = agrees && n != 0;
+      }
+      _cc_num_have = true;
+      _cc_num_t = t;
+      _cc_num = num;
+      _cc_num_seg = _cc_fly.segment();
+      if (!agrees) { _cc_time_odd++; return false; }   // one of the two was wrong: this one stands for the next
+      int64_t at_us;
+      if (!ccClockAt(t, &at_us)) return true;
+      int64_t ahead = clockcal::flexClockAhead(at_us, cyc, frm, _cc_time_net);
+      _cc_time_cycle = cyc;
+      _cc_time_frame = frm;
+      _cc_time_ahead_us = ahead;
+      _cc_time_ms = millis();
+      _cc_time_have = true;
+      if (!_cc_time_on) return true;
+      bool refused;
+      int64_t move = clockcal::flexFrameMove(_cc_time_state, ahead, &refused);
+      if (refused) { _cc_time_far++; return true; }
+      if (move < CC_TIME_DEAD_US && move > -CC_TIME_DEAD_US) return true;
+      bool one = move > 0 ? move <= (int64_t)CC_TIME_ONE_FWD_S * 1000000LL : move >= -(int64_t)CC_TIME_HOLD_S * 1000000LL;
+      if (!one && !second) { _cc_time_wait++; _cc_more = true; return true; }   // a big move: wants a second frame
+      if (ccMove(move)) {
+        _cc_time_sets++;
+        _cc_time_state = clockcal::TIME_SET;   // (carried over a reset: right now if it was down under an hour)
+        _cc_more = false;
+      }
+      return true;
+    }
+
+    // Frame 0 of a cycle, caught with its first data block: the date, time and zone words if it has them.
+    // They give the whole time, so they may move the clock any distance, either way. One frame is enough
+    // when no word needed 2 bits corrected and the clock isn't set; otherwise a second frame has to agree.
+    void ccWords(const uint8_t* d, int64_t t, uint8_t cyc) {
+      clockcal::FlexTimeWords w;
+      _cc_tw_frames++;
+      if (!clockcal::flexTimeWords(d, &w)) return;
+      _cc_tw_w = w;   // as read (reports)
+      _cc_tw_w_cyc = cyc;
+      if (w.have_zone) { _cc_zone = w.zone; _cc_zone_std = w.standard; }
+      else if (_cc_zone != 0xFF) { w.zone = _cc_zone; w.standard = _cc_zone_std; w.have_zone = true; }
+      int64_t utc_us, at_us;
+      // the time is the frame's own start: on the network's clock minute 4 x cycle (local time adds the
+      // zone's odd minutes, if it has any) and no seconds
+      int32_t east = 0;
+      if (!w.have_date || !w.have_time || !w.have_zone) { _cc_tw_part++; return; }   // a word missing or unreadable
+      if (!clockcal::flexWordsUnix(w, _cc_time_net, &utc_us) || !clockcal::flexZoneSeconds(w.zone, &east) ||
+          w.minute != (cyc * 4 + ((east / 60) % 60 + 60) % 60) % 60 || w.sec8 != 0 || w.sec64 != 0) { _cc_tw_bad++; return; }
+      _cc_tw_read++;
+      _cc_tw_last_us = utc_us;
+      _cc_tw_last_ms = millis();
+      bool second = _cc_tw_prev && _cc_num_seg == _cc_fly.segment();
+      if (second) {
+        int64_t gap = (utc_us - _cc_tw_prev_us) - (t - _cc_tw_prev_t) / 32;
+        second = gap > -50000 && gap < 50000 && t != _cc_tw_prev_t;
+      }
+      _cc_tw_prev = true;
+      _cc_tw_prev_us = utc_us;
+      _cc_tw_prev_t = t;
+      if (!ccClockAt(t, &at_us)) return;
+      int64_t err = at_us - (utc_us + clockcal::FLEX_STAMP_US);   // the clock ahead of the words
+      _cc_tw_err_us = err;
+      int64_t a = err < 0 ? -err : err;
+      bool small = a <= (int64_t)CC_TIME_HOLD_S * 1000000LL;
+      if (!small && !second && (w.fixed > 1 || _cc_time_state == clockcal::TIME_SET)) { _cc_tw_wait++; return; }
+      if (!_cc_time_on) return;
+      if (a >= CC_TIME_DEAD_US && !ccMove(-err)) return;
+      if (a >= CC_TIME_DEAD_US) _cc_tw_sets++;
+      _cc_time_state = clockcal::TIME_SET;
+      _cc_time_hour_ok = true;
+      _cc_tw_ok = true;
+    }
+
+    // Time words come in frame 0 of a cycle (every 4 minutes; a carrier that sends them has to in cycle 0,
+    // and may in others). Once frames are numbered, a listen is aimed at each cycle's frame 0 while the
+    // clock needs the time, then at one every 64 minutes. Only frame kinds whose data a 2-level listen
+    // can read: 1600 symbols a second (B068, 870C).
+    // the clock isn't set, or its hour is only what was carried over a reset: FLEX's time comes first
+    bool ccNeedTime() const { return _cc_time_on && (_cc_time_state != clockcal::TIME_SET || !_cc_time_hour_ok); }
+
+    void ccWordsWindow(uint32_t now) {
+      if (!_cc_time_on || _cc_code > 1 || !_cc_num_have || _cc_num_seg != _cc_fly.segment()) { _cc_tw_due = 0; return; }
+      if (_cc_tw_due == 0) {
+        if ((int32_t)(now - _cc_tw_plan_at) < 0) return;
+        uint32_t ts;
+        ccSample(0, &ts);
+        int64_t rnow = _cc_fly.unwrap(ts);
+        const int32_t H = clockcal::FLEX_HOUR_FRAMES;
+        int64_t j = (int64_t)ceil((double)(rnow + 3 * 32000000LL - _cc_num_t) / clockcal::FlexFit::PERIOD);
+        int32_t num = (int32_t)(((_cc_num + j) % H + H) % H);
+        j += (128 - num % 128) % 128;   // the next frame 0
+        int64_t at = _cc_num_t + (int64_t)llround(j * clockcal::FlexFit::PERIOD);   // that frame's sync stamp
+        if (at - rnow > 300 * 32000000LL) { _cc_tw_plan_at = now + 60000; return; }   // far off: plan it nearer the time
+        _cc_tw_sync_ms = millis() + (uint32_t)((at - rnow) / 32000);
+        _cc_tw_due = _cc_tw_sync_ms - CC_TW_LEAD_MS;   // well before the frame: the radio may not be free at once
+        if (_cc_tw_due == 0) _cc_tw_due = 1;
+        return;
+      }
+      if ((int32_t)(now - _cc_tw_due) < 0) return;
+      bool late = now - _cc_tw_due > 250;   // something else had the radio
+      _cc_tw_due = 0;
+      if (late) { _cc_tw_skip++; return; }
+      if (_cc_win_due && (int32_t)(_cc_win_due - now) < 1500) { _cc_tw_skip++; return; }   // one of the clock's windows is about to open
+      _cc_tw_q_ms = now;
+      // While the clock needs the time (not set, or its hour not confirmed) every cycle's frame 0 is tried and
+      // the listen doesn't wait for the mesh's repeats: it has one moment to start. Once the clock is right it
+      // listens about once an hour, a cycle later each time (the carrier sends the words in no fixed cycle),
+      // and waits its turn like any other listen; one that never got the radio tries the next cycle.
+      bool need = ccNeedTime();
+      ccOpen(CC_TW_LEN_MS, true);   // through the frame's start, its sync, then 48 bytes (240 ms)
+      _fsk_no_hold = need;
+      if (need) _cc_tw_urgent++;
+      if (!need && !_cc_tw_all) _cc_tw_plan_at = now + CC_TW_RELAXED_MS;
+    }
+
+    // the bytes after the sync: the speed code again (on air inverted back: as written)
+    static bool ccFrameLooksRight(const uint8_t* d, uint16_t code) {
+      return (uint16_t)(d[0] << 8 | d[1]) == code;
+    }
+
+    bool ccCommand(const char* command, char* reply) {
+      if (strcmp(command, "get clk.cal") == 0) {
+        // e.g. "> flex: -15.509 ppm, mesh | radio -15.513 (20/0) | off +0.004 | mesh +0.066 (10) | flex -" (kept to REPLY_MAX)
+        char b[200];
+        int32_t err = 0;
+        bool have = ccError(&err);
+        int n = snprintf(b, sizeof(b), "> %s: ", clockcal::sourceName(_cc_cap));
+        if (!have) n += snprintf(&b[n], sizeof(b) - n, "no estimate yet");
+        else n += snprintf(&b[n], sizeof(b) - n, "%+.3f ppm, %s", err / 1000.0,
+                           _cc_slow.have() && _cc_cap >= clockcal::SRC_MESH ? clockcal::sourceName(_cc_slow.source()) : "radio");
+        n += snprintf(&b[n], sizeof(b) - n, " | radio %+.3f (%lu/%lu)", _cc_fly.valid() ? _cc_fly.ppb() / 1000.0 : 0.0,
+                      (unsigned long)_cc_fly.pairs(), (unsigned long)_cc_fly.breaks());
+        if (_cc_slow.have()) n += snprintf(&b[n], sizeof(b) - n, " | off %+.3f", _cc_slow.value() / 1000.0);
+        n += snprintf(&b[n], sizeof(b) - n, " | mesh %+.3f (%d)", _cc_mesh_ppb / 1000.0, _cc_mesh_n);
+        if (_cc_flex_mhz > 0) {
+          if (_cc_flex_ok) snprintf(&b[n], sizeof(b) - n, " | flex %+.3f", _cc_flex_ppb / 1000.0);
+          else snprintf(&b[n], sizeof(b) - n, " | flex -");
+        }
+        b[REPLY_MAX] = 0;
+        strcpy(reply, b);
+        return true;
+      }
+      if (strcmp(command, "get clk.cal.break") == 0) {   // the last pair that broke the flywheel: device ticks / radio ticks
+        snprintf(reply, REPLY_MAX, "> %lu breaks, last %lu/%lu", (unsigned long)_cc_fly.breaks(),
+                 (unsigned long)_cc_fly.bad_dt, (unsigned long)_cc_fly.bad_dr);
+        return true;
+      }
+      if (strcmp(command, "get clk.flex") == 0) {
+        if (_cc_flex_mhz < 0) {   // it switched itself off
+          snprintf(reply, REPLY_MAX, "> off: no frame on %.4f MHz in a day ('set clk.flex %.4f' tries again)", -_cc_flex_mhz, -_cc_flex_mhz);
+          return true;
+        }
+        if (_cc_flex_mhz <= 0) { strcpy(reply, "> off"); return true; }
+        snprintf(reply, REPLY_MAX, "> %.4f MHz %04X /%u min: %lu windows (%lu acq), %lu catches (%d kept), %lu refused, rssi %d, last %lus ago",
+                 _cc_flex_mhz, ccCode(_cc_code), _cc_every, (unsigned long)_cc_windows, (unsigned long)_cc_acq, (unsigned long)_cc_catches,
+                 _cc_flex.count(), (unsigned long)_cc_rejects, _cc_last_rssi,
+                 (unsigned long)(_cc_flex.count() ? (millis() - _cc_flex.lastMillis()) / 1000 : 0));
+        return true;
+      }
+      if (strcmp(command, "get clk.flex.frames") == 0) {   // each frame of 32: hits/tries
+        int n = sprintf(reply, ">");
+        for (int i = 0; i < clockcal::FlexFit::PHASES && n < REPLY_MAX - 8; i++)
+          if (_cc_flex.tries(i)) n += sprintf(&reply[n], " %d:%u/%u", i, _cc_flex.hits(i), _cc_flex.tries(i));
+        return true;
+      }
+      // bench: 'get clk.sweep <MHz> <n> [dwell us] [step kHz]': signal strength on n channels (25 kHz steps), then
+      // the six strongest as index:avg/max dBm, and the lowest average (the floor)
+      if (strncmp(command, "get clk.sweep ", 14) == 0) {
+        char* e;
+        float f0 = strtof(&command[14], &e);
+        long n = strtol(e, &e, 10), dwell = strtol(e, &e, 10);
+        float step = strtof(e, NULL);
+        if (dwell <= 0) dwell = 2000;
+        if (step <= 0) step = 25.0f;
+        static int8_t av[128], mx[128];
+        if (f0 < 150 || n < 1 || n > 128 || dwell > 100000 || _fsk_state != FSK_IDLE) { strcpy(reply, "Error: get clk.sweep <MHz> <n 1-128> [dwell us] [step kHz]"); return true; }
+        uint32_t took = 0;
+        int16_t st = ((CustomLR2021 *)_radio)->rssiSweep(f0, step, (uint8_t)n, (uint32_t)dwell, av, mx, &took);
+        clearIrqPending();
+        applySideDetectorConfig();
+        idle();
+        if (st != RADIOLIB_ERR_NONE) { snprintf(reply, REPLY_MAX, "Error: %d", st); return true; }
+        int lo = 0;
+        for (int i = 0; i < n; i++) if (av[i] < lo) lo = av[i];
+        int k = snprintf(reply, REPLY_MAX, "> %lu us, floor %d |", (unsigned long)took, lo);
+        bool used[128] = { false };
+        for (int j = 0; j < 6 && j < n; j++) {
+          int b = -1;
+          for (int i = 0; i < n; i++) if (!used[i] && (b < 0 || mx[i] > mx[b])) b = i;
+          used[b] = true;
+          k += snprintf(&reply[k], REPLY_MAX - k, " %d:%d/%d", b, av[b], mx[b]);
+        }
+        return true;
+      }
+      if (strcmp(command, "get clk.flex.rx") == 0) {   // the last clock listen as the chip saw it; chip error flags now
+        snprintf(reply, REPLY_MAX, "> last %lu ms: pre %lu sok %lu sf %lu err %04x | %lu listens, %lu no sync | fail %lu held %lu cut %lu | err now %04x",
+                 (unsigned long)_cc_rx_ms, (unsigned long)_cc_rx_pre, (unsigned long)_cc_rx_sok, (unsigned long)_cc_rx_sf, _cc_rx_err,
+                 (unsigned long)_cc_rx_n, (unsigned long)_cc_rx_nosync, (unsigned long)_fsk_fail, (unsigned long)_fsk_held,
+                 (unsigned long)_fsk_cut, ((CustomLR2021 *)_radio)->chipErrors());
+        return true;
+      }
+      if (strcmp(command, "get clk.time.dbg") == 0) {   // the frame-0 listens: timing and what the chip saw
+        // start delay last/max, radio setup, ms from listening to the sync (last), listens with under 60 ms;
+        // never started / skipped; packets in / wrong code; chip totals: preambles, syncs, sync fails; listens with each
+        snprintf(reply, REPLY_MAX, "> dly %lu/%lu set %lu lead %ld tight %lu | urg %lu held %lu skip %lu | irq %lu rej %lu | pre %lu sok %lu sf %lu | lis pre %lu sok %lu",
+                 (unsigned long)_cc_tw_delay, (unsigned long)_cc_tw_delay_max, (unsigned long)_cc_tw_setup, (long)_cc_tw_lead,
+                 (unsigned long)_cc_tw_tight, (unsigned long)_cc_tw_urgent, (unsigned long)_cc_tw_held, (unsigned long)_cc_tw_skip, (unsigned long)_cc_tw_irq,
+                 (unsigned long)_cc_tw_rej, (unsigned long)_cc_tw_pre, (unsigned long)_cc_tw_sok, (unsigned long)_cc_tw_sfail,
+                 (unsigned long)_cc_tw_with_pre, (unsigned long)_cc_tw_with_sok);
+        return true;
+      }
+      if (strcmp(command, "get clk.flex.dbg") == 0) {   // the FSK listens behind the windows
+        snprintf(reply, REPLY_MAX, "> listens %lu held %lu cut %lu fail %lu, %lu ms | irq %lu readerr %lu (%d)",
+                 (unsigned long)_fsk_listens, (unsigned long)_fsk_held, (unsigned long)_fsk_cut, (unsigned long)_fsk_fail,
+                 (unsigned long)_fsk_total_ms, (unsigned long)_cc_irqs, (unsigned long)_cc_read_err, _cc_last_err);
+        return true;
+      }
+      // the corrected clock for checking against GPS: device tick count, ms since boot at it, the trim's total (us)
+      if (strcmp(command, "get clk.cal.t") == 0) {
+        uint32_t ts;
+        uint32_t ticks = ccSample(0, &ts);
+        uint32_t ms = millis();
+        int64_t unix_ms = 0;
+        if (_cc_rtc) _cc_rtc->getTimeMs(&unix_ms);   // the clock at that tick (0: not a clock that counts)
+        int64_t trim_us = _cc_rtc ? _cc_rtc->getTrimPs() / 1000000 : 0;
+        sprintf(reply, "> %lu %lu %ld %d %lu.%03lu", (unsigned long)ticks, (unsigned long)ms, (long)trim_us,
+                _cc_rtc && _cc_rtc->takesRateTrim() ? 1 : 0, (unsigned long)(unix_ms / 1000), (unsigned long)(unix_ms % 1000));
+        return true;
+      }
+      if (strcmp(command, "get clk.time") == 0) {
+        // e.g. "> on, net +18 s, set: cycle 6 frame 52 41s ago, clock +0.4 ms | moved 2 (+1234 ms), 0 refused, 0 odd, 1 unread, 0 waiting"
+        // the clock: not set / kept (carried through a reset in RAM) / set; "(hour?)": set from a kept clock and a frame
+        // number, right if it was down under an hour
+        static const char* const ST[3] = { "not set", "kept", "set" };
+        int n = snprintf(reply, REPLY_MAX, "> %s, net %+d s, %s%s: ", _cc_time_on ? "on" : "off", _cc_time_net, ST[_cc_time_state],
+                         _cc_time_state == clockcal::TIME_SET && !_cc_time_hour_ok ? " (hour?)" : "");
+        if (!_cc_time_have) n += snprintf(&reply[n], REPLY_MAX - n, "no frame yet");
+        else n += snprintf(&reply[n], REPLY_MAX - n, "cycle %u frame %u %lus ago, clock %+.1f ms", _cc_time_cycle, _cc_time_frame,
+                           (unsigned long)((millis() - _cc_time_ms) / 1000), _cc_time_ahead_us / 1000.0);
+        snprintf(&reply[n], REPLY_MAX - n, " | moved %lu (%+.0f ms), %lu refused, %lu odd, %lu unread, %lu waiting", (unsigned long)_cc_time_sets,
+                 (double)_cc_time_moved_ms, (unsigned long)_cc_time_far, (unsigned long)_cc_time_odd, (unsigned long)_cc_time_bad,
+                 (unsigned long)_cc_time_wait);
+        return true;
+      }
+      if (strcmp(command, "get clk.time.words") == 0) {
+        // e.g. "> 12/5/1 read (0 part, 0 bad, 0 wait), set 1 | 1796186142 310s ago, clock -2.1 ms | c9 12-01-00 21:36+0 z25s+0 fix 0"
+        // listens / frame 0s caught / read: all three words and they fit the frame; part: a word missing or
+        // unreadable; bad: they don't fit. Then the last frame with any word, as read: its cycle, month-day-year,
+        // hour:minute, zone code (s standard, d daylight), bits corrected ('-' for a word not there).
+        int n = snprintf(reply, REPLY_MAX, "> %lu/%lu/%lu read (%lu part, %lu bad, %lu wait), set %lu", (unsigned long)_cc_tw_listens,
+                         (unsigned long)_cc_tw_frames, (unsigned long)_cc_tw_read, (unsigned long)_cc_tw_part, (unsigned long)_cc_tw_bad,
+                         (unsigned long)_cc_tw_wait, (unsigned long)_cc_tw_sets);
+        if (_cc_tw_read) n += snprintf(&reply[n], REPLY_MAX - n, " | %lu %lus ago, clock %+.1f ms", (unsigned long)(_cc_tw_last_us / 1000000LL),
+                                       (unsigned long)((millis() - _cc_tw_last_ms) / 1000), _cc_tw_err_us / 1000.0);
+        const clockcal::FlexTimeWords& w = _cc_tw_w;
+        if (w.have_date || w.have_time || w.have_zone) {
+          n += snprintf(&reply[n], REPLY_MAX - n, " | c%u ", _cc_tw_w_cyc);
+          if (w.have_date) n += snprintf(&reply[n], REPLY_MAX - n, "%02u-%02u-%02u ", w.month, w.day, w.year); else n += snprintf(&reply[n], REPLY_MAX - n, "- ");
+          if (w.have_time) n += snprintf(&reply[n], REPLY_MAX - n, "%02u:%02u+%u ", w.hour, w.minute, w.sec8); else n += snprintf(&reply[n], REPLY_MAX - n, "- ");
+          if (w.have_zone) n += snprintf(&reply[n], REPLY_MAX - n, "z%u%c+%u ", w.zone, w.standard ? 's' : 'd', w.sec64); else n += snprintf(&reply[n], REPLY_MAX - n, "- ");
+          snprintf(&reply[n], REPLY_MAX - n, "fix %u", w.fixed);
+        }
+        return true;
+      }
+      if (strncmp(command, "set clk.time.all ", 17) == 0) {   // bench: frame 0 of every cycle, also once the words are read
+        _cc_tw_all = strcmp(&command[17], "on") == 0;
+        _cc_tw_due = 0;
+        strcpy(reply, _cc_tw_all ? "OK - every cycle" : "OK - hourly once read");
+        return true;
+      }
+      if (strncmp(command, "set clk.time.net ", 17) == 0) {
+        int v = atoi(&command[17]);
+        if (v < -60 || v > 60) { strcpy(reply, "Error: -60 to 60 s (the paging network's clock minus UTC; GPS time is 18)"); return true; }
+        _cc_time_net = (int8_t)v;
+        ccSave();
+        strcpy(reply, "OK");
+        return true;
+      }
+      if (strncmp(command, "set clk.time ", 13) == 0) {
+        const char* v = &command[13];
+        if (strcmp(v, "on") != 0 && strcmp(v, "off") != 0) { strcpy(reply, "Error: set clk.time on|off"); return true; }
+        _cc_time_on = v[1] == 'n';
+        ccSave();
+        strcpy(reply, "OK");
+        return true;
+      }
+      if (strncmp(command, "set clk.cal ", 12) == 0) {
+        const char* v = &command[12];
+        uint8_t cap = 0xFF;
+        for (uint8_t k = clockcal::SRC_NONE; k <= clockcal::SRC_FLEX; k++) if (strcmp(v, clockcal::sourceName(k)) == 0) cap = k;
+        if (cap == 0xFF) { strcpy(reply, "Error: set clk.cal off|radio|mesh|flex"); return true; }
+        _cc_cap = cap;
+        if (cap == clockcal::SRC_NONE && _cc_rtc) _cc_rtc->setRateTrim(0);
+        ccSave();
+        sprintf(reply, "OK - up to %s%s", clockcal::sourceName(cap),
+                cap == clockcal::SRC_FLEX && _cc_flex_mhz <= 0 ? " (set clk.flex <MHz> too)" : "");
+        return true;
+      }
+      if (strncmp(command, "set clk.flex ", 13) == 0) {
+        const char* v = &command[13];
+        if (strcmp(v, "off") == 0) {
+          _cc_flex_mhz = 0;
+        } else {
+          float f = strtof(v, NULL);
+          if (f < 900 || f > 960) { strcpy(reply, "Error: set clk.flex <MHz>|off (a FLEX pager channel, 929-932 in the US)"); return true; }
+          _cc_flex_mhz = f;
+          _cc_quiet_from = 0;
+          _cc_flex.clear();
+          _cc_win_at = 0;
+          _cc_code = 0;
+          _cc_code_known = false;
+          _cc_catches = _cc_acq_catches = 0;
+          _cc_acq_miss = 0;
+          _cc_win_phase = -1;
+        }
+        ccSave();
+        strcpy(reply, "OK");
+        return true;
+      }
+      if (strncmp(command, "set clk.flex.listen ", 20) == 0) {   // bench: one listen of n seconds now
+        int sec = atoi(&command[20]);
+        if (_cc_flex_mhz <= 0 || sec < 1 || sec > 600 || _fsk_state != FSK_IDLE) { strcpy(reply, "Error: needs clk.flex set, 1-600 s, no listen on"); return true; }
+        ccOpen((uint32_t)sec * 1000);
+        _cc_acq++;
+        strcpy(reply, "OK");
+        return true;
+      }
+      if (strncmp(command, "set clk.flex.every ", 19) == 0) {
+        int m = atoi(&command[19]);
+        if (m < 2 || m > 240) { strcpy(reply, "Error: 2-240 minutes"); return true; }
+        _cc_every = (uint8_t)m;
+        ccSave();
+        strcpy(reply, "OK");
+        return true;
+      }
+      return false;
+    }
+#endif
+#if defined(CLOCK_CAL_TEST) && defined(NRF52_PLATFORM)
+    // FLEX pager frames heard: the RTC1 tick, radio ticks since the frame's sync word, the free-running
+    // radio count (index 0), and the 8 bytes after the sync word
+    struct FlexRec { uint32_t rtc, ts_sync, ts_free; uint8_t d[48]; int8_t rssi; };
+    static const int FLEX_LOG = 12;
+    FlexRec _flex_log[FLEX_LOG];
+    uint32_t _flex_total = 0;
+    uint8_t _flex_len = 8;
+    bool _flex_on = false;
+    void clkInit() {
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      r->setTimestampSrc(0, 0);   // index 0: no event, counts through TX, RX and retunes (the flywheel)
+      r->setTimestampSrc(1, 1);   // index 1: TX done
+      CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+      DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+      _clk_init = true;
+    }
+    // GPS pulse per second on pin 31 (the NiceRF carrier's AIN1, as the MLAT build): the RTC1 COUNTER at
+    // each rising edge. 1 ms steps, but the clock's drift slides the pulse across ticks, so a line fit
+    // over an hour averages the steps away.
+    struct PpsLog { volatile uint32_t total; uint32_t rtc[32]; };
+    static PpsLog& ppsLog() { static PpsLog l = { 0, { 0 } }; return l; }
+    static void ppsIsr() {
+      PpsLog& l = ppsLog();
+      l.rtc[l.total % 32] = NRF_RTC1->COUNTER;
+      l.total = l.total + 1;
+    }
+    bool _pps_on = false;
+    // reads timestamp index idx right after an RTC1 tick; returns that tick's COUNTER
+    uint32_t clkSample(uint8_t idx, uint32_t* ts, uint32_t* lat = NULL) {
+      uint32_t c0 = NRF_RTC1->COUNTER, c;
+      while ((c = NRF_RTC1->COUNTER) == c0) { }
+      uint32_t t0 = DWT->CYCCNT;
+      ((CustomLR2021 *)_radio)->readTimestamp(idx, ts);
+      if (lat) *lat = DWT->CYCCNT - t0;
+      return c;
+    }
+#endif
 
     void noteFreq(const uint8_t* raw, int len, int32_t err_hz, bool ok) {
       RxFreq f = { (uint32_t)millis(), err_hz, (int8_t)(getLastSNR() * 4), len > 0 ? raw[0] : (uint8_t)0,
@@ -888,6 +1946,13 @@ public:
       if (l.payload_off > 0 && l.payload_len > 0)   // the header and path add up (any type)
         memcpy(f.tag, &raw[l.payload_off], l.payload_len < 4 ? l.payload_len : 4);
       _rx_freqs.add(f);
+#if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
+      if (ok && f.snr_x4 >= -20) {   // a good packet at SNR -5 dB or better
+        damaged::RadioId who;
+        damaged::senderId(raw, len, who);
+        _cc_mesh.add(who.b, who.n, err_hz, millis());
+      }
+#endif
     }
 
     // eg. "> 43;41 -1234 -21 11 7a c3d4e5f6;42 ..." packets logged, then per packet: its number, frequency

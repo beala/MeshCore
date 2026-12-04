@@ -33,6 +33,7 @@ Packet* Mesh::createSelfDatagram(uint8_t type, const uint8_t* data, size_t len) 
 
 void Mesh::loop() {
   Dispatcher::loop();
+  _radio->clockTick(*_rtc);
 
   const uint8_t* raw;   // no copy here: this frame is live under every receive path
   uint8_t len;

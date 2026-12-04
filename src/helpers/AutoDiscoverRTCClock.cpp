@@ -56,6 +56,10 @@ void AutoDiscoverRTCClock::begin(TwoWire& wire) {
   }
 }
 
+bool AutoDiscoverRTCClock::takesRateTrim() const {
+  return !ds3231_success && !rv3028_success && !rtc_8563_success && !rtc_8130_success && _fallback->takesRateTrim();
+}
+
 uint32_t AutoDiscoverRTCClock::getCurrentTime() {
   if (ds3231_success) {
     return rtc_3231.now().unixtime();

@@ -111,6 +111,12 @@ public:
   virtual bool handleCommand(const char* command, uint32_t sender_timestamp, char* reply) { return false; }
 
   /**
+   * \brief  clock correction (helpers/ClockCal.h): called on every loop; a radio that measures the clock
+   *         sets the clock's rate trim
+   */
+  virtual void clockTick(RTCClock& rtc) { (void)rtc; }
+
+  /**
    * \brief  Some radios can also listen to a second LoRa network (eg. Meshtastic) between their own
    *         packets. Packets heard there never reach the mesh; read them with recvSide().
    *         Turning this on or off may restart the radio: apply the radio settings again afterwards.

@@ -126,6 +126,30 @@ public:
    */
   virtual void tick() { /* no op */}
 
+  /**
+   * Rate trim (clock correction, helpers/ClockCal.h): the clock gains ppb parts per billion of the time
+   * that passes (negative: loses). Only clocks that count time themselves take it.
+   */
+  virtual void setRateTrim(int32_t ppb) { (void)ppb; }
+  virtual bool takesRateTrim() const { return false; }
+  /**
+   * \returns  picoseconds the trim has added since start (reports)
+   */
+  virtual int64_t getTrimPs() const { return 0; }
+  /**
+   * The time to the millisecond (unix ms). Only clocks that count time themselves.
+   */
+  virtual bool getTimeMs(int64_t* unix_ms) { (void)unix_ms; return false; }
+  /**
+   * Moves the clock by ms: forward at once, back by standing still that long (it never reads earlier
+   * than it has).
+   */
+  virtual bool adjustMs(int32_t ms) { (void)ms; return false; }
+  /**
+   * Steps the clock by ms at once, either way (a step back makes it read earlier: only for a clock known wrong).
+   */
+  virtual bool stepMs(int64_t ms) { (void)ms; return false; }
+
   uint32_t getCurrentTimeUnique() {
     uint32_t t = getCurrentTime();
     if (t <= last_unique) {
