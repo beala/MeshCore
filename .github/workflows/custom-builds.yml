@@ -37,7 +37,9 @@ env:
     t1000e_companion_radio_ble
     t1000e_repeater
     AB_Xiao_nrf52_LR2021_companion_radio_ble
+    AB_Xiao_nrf52_LR2021_repeater
     ab_labs_wisblock_nicerf_LoRa2021F33-2G4_companion_radio_ble
+    ab_labs_wisblock_nicerf_LoRa2021F33-2G4_repeater
     RAK_3401_repeater
   KEEP_RELEASES: 10  # older beala-* releases (and their tags) are deleted
 

@@ -14,7 +14,8 @@ clock error = (nRF clock vs the radio crystal)  +  (radio crystal vs a reference
 
 Only the clock is trimmed. The radio's carrier is never moved, so nodes can't pull each other along.
 
-Built with `-D CLOCK_CAL` (LR2021 boards on nRF52); off otherwise. The code is in `src/helpers/ClockCal.*`
+Built with `-D CLOCK_CAL` (LR2021 boards on nRF52); off otherwise. The repeater builds for the AB Labs XIAO
+nRF52 LR2021 and the AB Labs WisBlock NiceRF LR2021 have it. The code is in `src/helpers/ClockCal.*`
 and `CustomLR2021Wrapper.h`.
 
 ## The three levels
