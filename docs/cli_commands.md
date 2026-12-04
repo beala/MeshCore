@@ -170,6 +170,20 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 ---
 
+### Flash wear - how much the firmware writes to flash (nRF52)
+**Usage:**
+- `get flash.wear`
+
+**Reply:** `> 3.2 h: 1840 page erases (13800/day), 5210 KB written, 412 syncs | worst page D4000: 510 (3825/day, 10000 in 3 days)`
+
+- Hours counted, page erases on the nRF52's own flash and their rate, KB the filesystems wrote, and how often they synced.
+- The page erased most, by its address: its count, its rate, and how many days until it reaches the 10,000 erases the nRF52840 is rated for at that rate.
+- On a board that keeps data on a separate flash chip, ` | ext chip: <erases>, <KB>` follows.
+
+**Note:** Flash chips keep no wear count of their own, so this counts what the firmware writes. On the nRF52's own flash a whole 4 KB page is erased and written again whenever the filesystem syncs or a write moves on to another page, and the count follows that rule; it can run slightly high, because a page that came out unchanged isn't erased. Counting starts at power-up and carries through a reboot, not a power cut. The rating is a guaranteed minimum; chips usually last longer. nRF52 only.
+
+---
+
 ## Logging
 
 ### Begin capture of rx log to node storage

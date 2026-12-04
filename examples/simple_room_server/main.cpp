@@ -1,3 +1,4 @@
+#include <helpers/FlashWear.h>
 #include <Arduino.h>   // needed for PlatformIO
 #include <helpers/EntropyPool.h>
 #include <Mesh.h>
@@ -49,6 +50,9 @@ void setup() {
   FILESYSTEM* fs;
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   InternalFS.begin();
+#if defined(NRF52_PLATFORM)
+  flashwear::attach(&InternalFS, 0xED000);
+#endif
   fs = &InternalFS;
   IdentityStore store(InternalFS, "");
 #elif defined(RP2040_PLATFORM)

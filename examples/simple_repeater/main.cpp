@@ -1,3 +1,4 @@
+#include <helpers/FlashWear.h>
 #include <Arduino.h>   // needed for PlatformIO
 #include <helpers/EntropyPool.h>
 #include <Mesh.h>
@@ -74,11 +75,14 @@ void setup() {
   FILESYSTEM* fs;
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   InternalFS.begin();
+#if defined(NRF52_PLATFORM)
+  flashwear::attach(&InternalFS, 0xED000);
+#endif
   fs = &InternalFS;
   IdentityStore store(InternalFS, "");
   #if defined(QSPIFLASH) && defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
   // the clock saves its time and settings every few hours: on the external flash chip where there is one
-  if (QSPIFlash.begin()) radio_driver.clockStore(&QSPIFlash);
+  if (QSPIFlash.begin()) { radio_driver.clockStore(&QSPIFlash); flashwear::attach(&QSPIFlash, 0); }
   #endif
 #elif defined(ESP32)
   SPIFFS.begin(true);

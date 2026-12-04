@@ -1,3 +1,4 @@
+#include <helpers/FlashWear.h>
 #include <Arduino.h>   // needed for PlatformIO
 #include <helpers/EntropyPool.h>
 #include <Mesh.h>
@@ -175,6 +176,14 @@ void setup() {
   #else
   #if defined(EXTRAFS)
       ExtraFS.begin();
+  #endif
+  #endif
+  #if defined(NRF52_PLATFORM)   // count what the filesystems write ('get flash.wear')
+  flashwear::attach(&InternalFS, 0xED000);
+  #if defined(QSPIFLASH)
+  flashwear::attach(&QSPIFlash, 0);
+  #elif defined(EXTRAFS)
+  flashwear::attach(&ExtraFS, 0xD4000);
   #endif
   #endif
   store.begin();

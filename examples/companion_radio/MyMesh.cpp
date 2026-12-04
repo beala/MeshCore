@@ -1,3 +1,4 @@
+#include <helpers/FlashWear.h>
 #include "MyMesh.h"
 #include <helpers/ConsoleName.h>
 #include <AesSiv.h>
@@ -3238,6 +3239,12 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     }
     return true;
   }
+#if defined(NRF52_PLATFORM)
+  if (strcmp(command, "get flash.wear") == 0) {   // what the filesystems have written since power-up
+    flashwear::report(reply, 140);
+    return true;
+  }
+#endif
   if (strcmp(command, "get ble.tx") == 0) {
     int p = _serial ? _serial->getBleTxPower() : BLE_TX_NONE;
     if (p == BLE_TX_NONE) strcpy(reply, "Error: no Bluetooth power setting on this radio");

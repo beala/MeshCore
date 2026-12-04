@@ -1,3 +1,4 @@
+#include "FlashWear.h"
 #include <Arduino.h>
 #include "CommonCLI.h"
 #include "TxtDataHelpers.h"
@@ -689,6 +690,11 @@ void CommonCLI::handleSetCmd(uint32_t sender_timestamp, char* command, char* rep
 
 void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* reply) {
   const char* config = &command[4];
+#if defined(NRF52_PLATFORM)
+  if (strcmp(config, "flash.wear") == 0) {   // what the filesystem has written since power-up
+    flashwear::report(reply, 140);
+  } else
+#endif
   if (memcmp(config, "allow.read.only", 15) == 0) {
     sprintf(reply, "> %s", _prefs->allow_read_only ? "on" : "off");
   } else if (memcmp(config, "flood.advert.interval", 21) == 0) {
