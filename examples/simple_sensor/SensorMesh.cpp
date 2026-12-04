@@ -1,6 +1,7 @@
 #include "SensorMesh.h"
 #include <helpers/RoutingPolicy.h>
 #include <helpers/sensors/LPPDataHelpers.h>
+#include <helpers/TelemDeltas.h>
 #include <helpers/UTF8Helpers.h>
 
 /* ------------------------------ Config -------------------------------- */
@@ -112,10 +113,10 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
   uint8_t i = 0;
   bool changed = false;
 
-  while (i + 2 < c->extra.sensor.min_deltas_len) {
+  uint8_t sz;
+  while (telemdeltas::entryAt(c->extra.sensor.min_deltas, c->extra.sensor.min_deltas_len, i, sz)) {   // stops at an entry that wouldn't fit
     uint8_t ch = c->extra.sensor.min_deltas[i];    // Get channel #
     uint8_t t = c->extra.sensor.min_deltas[i + 1];     // Get data type
-    uint8_t sz = LPPData::getDataSize(t);
 
     if (t == LPP_GPS) {  // special case for movement detection
       // NOTE: actual min_delta is NOT LPP_GPS but should be a LPP_DISTANCE value (4 byte, unsigned)
@@ -133,7 +134,7 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
       }
       float dist = GPSLocHelper::calcGreatArcMeters(prev_lat, prev_lon, curr_lat, curr_lon);
       if (dist > min_distance) changed = true;   // Yes, has Moved!
-    } else {
+    } else if (telemdeltas::isNumber(t, sz)) {   // other several-number types (accelerometer...) aren't watched
       float min_delta = LPPData::getFloat(&c->extra.sensor.min_deltas[i + 2], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
       float pv = LPPData::getFloat(&c->extra.sensor.prev_telem[i + 2], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
 
@@ -146,10 +147,9 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
   if (changed) {
     // take snapshot of all _monitored_ telem values, for next cycle
     i = 0;
-    while (i + 2 < c->extra.sensor.min_deltas_len) {
+    while (telemdeltas::entryAt(c->extra.sensor.min_deltas, c->extra.sensor.min_deltas_len, i, sz)) {
       uint8_t ch = c->extra.sensor.min_deltas[i];    // Get channel #
       uint8_t t = c->extra.sensor.min_deltas[i + 1];     // Get data type
-      uint8_t sz = LPPData::getDataSize(t);
 
       c->extra.sensor.prev_telem[i] = ch;
       c->extra.sensor.prev_telem[i + 1] = t;
@@ -160,7 +160,7 @@ bool SensorMesh::telemHasChanged(ClientInfo* c) {
         } else {
           memset(&c->extra.sensor.prev_telem[i + 2], 0, 9);
         }
-      } else {
+      } else if (telemdeltas::isNumber(t, sz)) {
         float v = findTelemValue(buf, size, ch, t, 0.0f);
         LPPData::putFloat(&c->extra.sensor.prev_telem[i + 2], v, sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
       }
@@ -253,11 +253,11 @@ uint8_t SensorMesh::handleRequest(ClientInfo* from, uint32_t sender_timestamp, u
       r = region_map.getDefaultRegion();
     }
     uint8_t reply_len;
-    if (r && min_deltas_len >= 3 && min_deltas_len <= sizeof(from->extra.sensor.min_deltas)) {
+    // the list has to be all there, and every entry has to fit: its sizes come from the subscriber's LPP types
+    if (r && payload_len >= (size_t)8 + min_deltas_len
+          && telemdeltas::store(from->extra.sensor.min_deltas, from->extra.sensor.prev_telem, from->extra.sensor.min_deltas_len, &payload[8], min_deltas_len)) {
       from->extra.sensor.scope_region_id = r->id;
       from->extra.sensor.expiry_timestamp = getRTCClock()->getCurrentTime() + timeout_secs;
-      from->extra.sensor.min_deltas_len = min_deltas_len;
-      memcpy(from->extra.sensor.min_deltas, &payload[8], min_deltas_len);
       // reply with actual expiry seconds (we could modify/impose restriction)
       memcpy(&reply_data[4], &timeout_secs, 2);
       memset(&reply_data[6], 0, 2);  // reserved

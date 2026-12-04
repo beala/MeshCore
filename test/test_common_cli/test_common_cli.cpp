@@ -7,6 +7,8 @@
 
 #include "cli_rig.h"
 #include <helpers/StatsFormatHelper.h>
+#include <helpers/TelemDeltas.h>
+#include <helpers/ClientACL.h>
 
 
 namespace {
@@ -126,6 +128,85 @@ TEST(StatsFormatHelper, CoreStatsFitWithLargestValues) {
   StatsFormatHelper::formatCoreStats(reply, board, ms, 0xFFFF, &mgr);
   EXPECT_LT(strlen(reply), REPLY_SIZE);
   free(reply);
+}
+
+// ---- telemetry subscriptions: the subscriber picks the LPP types, and with them each entry's size ----
+
+// Walks a list the way telemHasChanged does (repeater and sensor), reading and writing each value in
+// heap copies of the two 14-byte arrays, so a step past either end fails under AddressSanitizer.
+static int walkDeltas(const uint8_t* list, uint8_t len) {
+  uint8_t* deltas = (uint8_t*) malloc(telemdeltas::MAX_LEN);
+  uint8_t* prev = (uint8_t*) malloc(telemdeltas::MAX_LEN);
+  memset(deltas, 0, telemdeltas::MAX_LEN);
+  memset(prev, 0, telemdeltas::MAX_LEN);
+  memcpy(deltas, list, len <= telemdeltas::MAX_LEN ? len : telemdeltas::MAX_LEN);
+  int entries = 0;
+  uint8_t i = 0, sz;
+  while (telemdeltas::entryAt(deltas, len, i, sz)) {
+    uint8_t t = deltas[i + 1];
+    prev[i] = deltas[i];
+    prev[i + 1] = t;
+    if (t == LPP_GPS) {   // the sensor reads a 4-byte distance and copies a raw 9-byte position
+      volatile float d = LPPData::getFloat(&deltas[i + 2], 4, LPPData::getMultiplier(LPP_DISTANCE), false);
+      (void)d;
+      memset(&prev[i + 2], 0xAA, 9);
+    } else if (telemdeltas::isNumber(t, sz)) {
+      volatile float d = LPPData::getFloat(&deltas[i + 2], sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
+      (void)d;
+      LPPData::putFloat(&prev[i + 2], -1.0f, sz, LPPData::getMultiplier(t), LPPData::isSigned(t));
+    }
+    i += 2 + sz;
+    entries++;
+  }
+  free(deltas);
+  free(prev);
+  return entries;
+}
+
+TEST(TelemDeltas, ListThatOverranIsRefusedAndNeverWalkedPastTheEnd) {
+  // battery + temperature + GPS: 14 bytes, accepted before, and the GPS value ran 5 bytes past prev_telem
+  const uint8_t bad[14] = { 1, LPP_VOLTAGE, 0, 10,  1, LPP_TEMPERATURE, 0, 5,  1, LPP_GPS, 0, 0, 0, 50 };
+  EXPECT_FALSE(telemdeltas::fits(bad, sizeof(bad)));
+  EXPECT_EQ(2, walkDeltas(bad, sizeof(bad)));   // a list stored by older firmware: stops before the GPS entry
+
+  ClientInfo c;
+  memset(&c, 0, sizeof(c));
+  memset(c.extra.sensor.prev_telem, 0x55, sizeof(c.extra.sensor.prev_telem));
+  EXPECT_FALSE(telemdeltas::store(c.extra.sensor.min_deltas, c.extra.sensor.prev_telem, c.extra.sensor.min_deltas_len, bad, sizeof(bad)));
+  EXPECT_EQ(0, c.extra.sensor.min_deltas_len);          // nothing stored
+  EXPECT_EQ(0x55, c.extra.sensor.prev_telem[0]);
+
+  const uint8_t good[11] = { 1, LPP_VOLTAGE, 0, 10,  1, LPP_TEMPERATURE, 0, 5,  2, LPP_RELATIVE_HUMIDITY, 4 };
+  EXPECT_TRUE(telemdeltas::store(c.extra.sensor.min_deltas, c.extra.sensor.prev_telem, c.extra.sensor.min_deltas_len, good, sizeof(good)));
+  EXPECT_EQ(11, c.extra.sensor.min_deltas_len);
+  EXPECT_EQ(0, c.extra.sensor.prev_telem[0]);           // old snapshot cleared
+  EXPECT_EQ(3, walkDeltas(good, sizeof(good)));
+
+  const uint8_t gps_only[6] = { 1, LPP_GPS, 0, 0, 0, 50 };   // a GPS entry alone fits (11 bytes of 14)
+  EXPECT_TRUE(telemdeltas::fits(gps_only, sizeof(gps_only)));
+  EXPECT_EQ(1, walkDeltas(gps_only, sizeof(gps_only)));
+
+  EXPECT_FALSE(telemdeltas::store(c.extra.sensor.min_deltas, c.extra.sensor.prev_telem, c.extra.sensor.min_deltas_len, good, 2));    // too short
+  EXPECT_FALSE(telemdeltas::fits(good, 15));                                                                                       // too long
+}
+
+TEST(TelemDeltas, EveryTypeAtEveryOffsetStaysInside) {
+  uint8_t list[14];
+  for (int len = 0; len <= 20; len++) {
+    for (int t1 = 0; t1 < 256; t1++) {
+      for (int t2 = 0; t2 < 256; t2 += 3) {
+        memset(list, 0xFF, sizeof(list));
+        for (int pos = 1; pos < 14; pos += 2) list[pos] = (uint8_t)(pos < 7 ? t1 : t2);
+        list[1] = (uint8_t)t1;
+        walkDeltas(list, (uint8_t)len);   // AddressSanitizer is the check
+      }
+    }
+  }
+  uint32_t seed = 12345;
+  for (int n = 0; n < 200000; n++) {
+    for (auto& b : list) { seed = seed * 1664525u + 1013904223u; b = (uint8_t)(seed >> 24); }
+    walkDeltas(list, (uint8_t)(seed % 15));
+  }
 }
 
 int main(int argc, char** argv) {

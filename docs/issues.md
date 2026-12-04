@@ -14,8 +14,8 @@ Current and time figures are estimates from datasheets or arithmetic, none measu
 
 **Origin.** *fork* means the code is only in this fork. *upstream* means the same code is on `origin/dev`.
 
-Where to start: 11, 12 and 19 are checked and have small fixes. Numbers are kept when an entry is
-removed, so they stay as they were in the audit (1 is fixed).
+Where to start: 11 and 19 are checked and have small fixes. Numbers are kept when an entry is
+removed, so they stay as they were in the audit (1 and 12 are fixed).
 
 ## Fork code, on by default
 
@@ -158,21 +158,6 @@ removed, so they stay as they were in the audit (1 is fixed).
 - **Confirm:** send `get name` remotely, record the raw frame, reboot the repeater, replay it from the
   Heltec TX console, and see a reply.
 - **Fix idea:** refuse timestamps older than the node's own clock minus a margin, or save the timestamps.
-
-### 12. A telemetry subscription writes past its buffer
-
-- **Where:** `telemHasChanged`, `examples/simple_repeater/MyMesh.cpp:257-292`; SUBSCRIBE handler `:468-486`;
-  `examples/simple_sensor/SensorMesh.cpp:109-170`; `src/helpers/ClientACL.h:36-38`. Upstream. Checked.
-- **What happens:** SUBSCRIBE caps the list at 14 bytes but not each entry's size, which comes from its LPP
-  type (GPS is 9). The snapshot loop writes each value into `prev_telem[14]` with no check. `prev_telem` is
-  the end of `ClientInfo`, so the overrun lands in the next client's key, or for the last slot in the
-  client count.
-- **Trigger:** a SUBSCRIBE from a read-only user or above; on the sensor any password login qualifies. A
-  reasonable request (battery, temperature, GPS) already overruns by 4 bytes.
-- **Cost:** another user's key corrupted and then saved (that admin locked out); a corrupted client count
-  makes every ACL loop overrun.
-- **Confirm:** ASAN unit test calling `telemHasChanged` with a list ending in a GPS entry.
-- **Fix idea:** stop the loops when `i + 2 + sz` passes the array.
 
 ### 13. The room server rewrites its client file on every login
 

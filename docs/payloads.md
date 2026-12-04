@@ -162,6 +162,13 @@ Gets information about the node, possibly including the following:
 | min deltas len | 1            | byte length of LPP encoded min_deltas   |
 | min deltas     | (variable)   | LPP encoded min_deltas   |
 
+The list is at most 14 bytes: entries of channel, LPP type, then the minimum change in that type's own
+size and scale. Each entry also has to fit in 14 bytes at the value's full size, because the node keeps the
+last value sent beside it: a GPS entry (9 bytes of position, with the minimum given as a 4-byte
+`LPP_DISTANCE`) counts as 11, so it fits with at most one 1-byte entry before it. A list that doesn't fit is
+refused (the reply's expiry is 0). Types made of several numbers other than GPS (accelerometer, gyrometer,
+colour) are accepted but never trigger a push; a repeater doesn't watch GPS either.
+
 #### Unsubscribe from Telemetry push - (Sensor nodes)
 
 | Field          | Size (bytes) | Description                  |
