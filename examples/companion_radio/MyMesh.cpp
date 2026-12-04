@@ -2785,7 +2785,17 @@ void MyMesh::onPeerCryptoV2Recv(int sender_idx, const uint8_t* secret) {
 }
 
 // One member sending v2 is enough: everyone on the channel is expected to move to v2 together.
+// Not for Public or a hashtag channel: anyone can make their key, so anyone could switch the
+// channel, and radios without v2 would stop reading what this one sends there. Those change
+// only by 'set crypto.ch'.
 void MyMesh::onChannelCryptoV2Recv(const mesh::GroupChannel& channel) {
+  const char* name = NULL;
+#ifdef MAX_GROUP_CHANNELS
+  ChannelDetails ch;
+  int idx = findChannelIdx(channel);
+  if (idx >= 0 && getChannel(idx, ch)) name = ch.name;
+#endif
+  if (wellknown::isWellKnownKey(name, channel.secret)) return;
   upgradeCryptoToV2(channel.secret);
 }
 

@@ -39,6 +39,7 @@
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/StaticPoolPacketManager.h>
 #include <helpers/CloneCoordinator.h>
+#include <helpers/WellKnownChannel.h>
 #include <target.h>
 
 /* ---------------------------------- CONFIGURATION ------------------------------------- */

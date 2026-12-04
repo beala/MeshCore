@@ -11,6 +11,7 @@
 #include "helpers/AdvertDataHelpers.cpp"
 #include "helpers/BaseChatMesh.cpp"
 #include "helpers/CryptoPolicyTable.h"
+#include "helpers/WellKnownChannel.h"
 
 void StrHelper::strncpy(char* dest, const char* src, size_t buf_sz) {
   if (buf_sz == 0) return;
@@ -94,6 +95,7 @@ public:
   uint8_t path_extra[256];
   int signed_received = 0;
   mesh::GroupChannel channel;
+  const char* channel_name = NULL;
   bool has_channel = false;
 
   Node(mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc,
@@ -106,6 +108,7 @@ public:
     if (policies.get(secret) == CRYPTO_POLICY_LEGACY && policies.set(secret, CRYPTO_POLICY_V2)) upgrades++;
   }
   void onChannelCryptoV2Recv(const mesh::GroupChannel& ch) override {
+    if (wellknown::isWellKnownKey(channel_name, ch.secret)) return;
     if (policies.get(ch.secret) == CRYPTO_POLICY_LEGACY && policies.set(ch.secret, CRYPTO_POLICY_V2)) upgrades++;
   }
 
@@ -316,6 +319,72 @@ TEST_F(Pair, ChannelV2AndV2Only) {
   alice.node.policies.set(ch.secret, CRYPTO_POLICY_LEGACY);
   deliver(send("Alice: v1 again"));
   EXPECT_EQ(2u, bob.node.group_messages.size());
+}
+
+// Public and hashtag keys are known to everyone, so a v2 packet on one proves nothing about who
+// sent it: it is delivered, but it must not switch the channel to v2.
+TEST_F(Pair, WellKnownChannelsNeverAutoUpgrade) {
+  static const uint8_t test_key[16] = { 0x9c, 0xd8, 0xfc, 0xf2, 0x2a, 0x47, 0x33, 0x3b,
+                                        0x59, 0x1d, 0x96, 0xa2, 0xb8, 0x48, 0xb7, 0x3f };   // "#test", docs/companion_protocol.md
+  struct { const char* name; const uint8_t* key; } cases[] = {
+    { "Public", wellknown::PUBLIC_KEY },
+    { "renamed", wellknown::PUBLIC_KEY },   // the Public key under any name
+    { "#test", test_key },
+    { "#Test", test_key },                  // shown with a capital, key made from lower case
+  };
+  for (auto& c : cases) {
+    mesh::GroupChannel ch;
+    memset(&ch, 0, sizeof(ch));
+    memcpy(ch.secret, c.key, 16);
+    mesh::Utils::sha256(ch.hash, sizeof(ch.hash), ch.secret, 16);
+    bob.node.channel = ch;
+    bob.node.channel_name = c.name;
+    bob.node.has_channel = true;
+    bob.node.group_messages.clear();
+
+    alice.node.policies.set(ch.secret, CRYPTO_POLICY_V2);
+    uint8_t data[100];
+    memset(data, 0, 5);
+    memcpy(&data[5], "Eve: v2", 7);
+    mesh::Packet* p = alice.node.createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, ch, data, 12);
+    p->header |= ROUTE_TYPE_FLOOD;
+    ASSERT_FALSE(mesh::CryptoV2::isLegacyEnvelope(p->payload_len - 1)) << c.name;
+    deliver(p);
+    ASSERT_EQ(1u, bob.node.group_messages.size()) << c.name;                   // still read
+    EXPECT_EQ(CRYPTO_POLICY_LEGACY, bob.node.policies.get(ch.secret)) << c.name;   // not switched
+  }
+  EXPECT_EQ(0, bob.node.upgrades);
+
+  // set by hand, v2 holds; set back to legacy, a later v2 packet doesn't undo it
+  mesh::GroupChannel pub;
+  memset(&pub, 0, sizeof(pub));
+  memcpy(pub.secret, wellknown::PUBLIC_KEY, 16);
+  EXPECT_TRUE(bob.node.policies.set(pub.secret, CRYPTO_POLICY_V2));
+  EXPECT_EQ(CRYPTO_POLICY_V2, bob.node.policies.get(pub.secret));
+  bob.node.policies.set(pub.secret, CRYPTO_POLICY_LEGACY);
+  bob.node.onChannelCryptoV2Recv(pub);
+  EXPECT_EQ(CRYPTO_POLICY_LEGACY, bob.node.policies.get(pub.secret));
+}
+
+TEST(WellKnownChannel, RecognisesOnlyDerivableKeys) {
+  uint8_t s[32];
+  memset(s, 0, sizeof(s));
+  memcpy(s, wellknown::PUBLIC_KEY, 16);
+  EXPECT_TRUE(wellknown::isWellKnownKey(NULL, s));
+  s[20] = 1;   // a 32-byte key that only starts like Public
+  EXPECT_FALSE(wellknown::isWellKnownKey("Public", s));
+
+  memset(s, 0, sizeof(s));
+  mesh::Utils::sha256(s, 16, (const uint8_t*)"#hiking", 7);
+  EXPECT_TRUE(wellknown::isWellKnownKey("#hiking", s));
+  EXPECT_TRUE(wellknown::isWellKnownKey("#Hiking", s));
+  EXPECT_FALSE(wellknown::isWellKnownKey("#other", s));    // a private key under a hashtag-looking name
+  EXPECT_FALSE(wellknown::isWellKnownKey("hiking", s));
+  EXPECT_FALSE(wellknown::isWellKnownKey(NULL, s));
+
+  for (int i = 0; i < 16; i++) s[i] = (uint8_t)(0x30 + i);   // a private channel
+  EXPECT_FALSE(wellknown::isWellKnownKey("family", s));
+  EXPECT_FALSE(wellknown::isWellKnownKey("#family", s));
 }
 
 // ---- v2 packets translated to v1 for apps (toLegacyForm) ----
