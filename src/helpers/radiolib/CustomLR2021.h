@@ -390,6 +390,10 @@ private:
     int16_t fskRead(uint8_t* buf, uint16_t len, float* rssi);
     // Back to LoRa with MeshCore's settings, in standby. The caller starts receive again.
     int16_t fskStop() { return _fsk_active ? fskStopInternal() : RADIOLIB_ERR_NONE; }
+    // Bench: signal strength on n channels from f0MHz up in stepKHz steps, dwellUs on each (SetCca, GFSK
+    // receive at 19.2 kHz): avg/max in dBm per channel, the time the whole sweep took. LoRa again after.
+    uint16_t chipErrors() { uint16_t e = 0xFFFF; getErrors(&e); return e; }   // GetErrors (datasheet 6.7.4)
+    int16_t rssiSweep(float f0MHz, float stepKHz, uint8_t n, uint32_t dwellUs, int8_t* avg, int8_t* mx, uint32_t* tookUs);
     // Point-to-point link (copying a radio). It starts in GFSK, framed as on the SX126x so either
     // chip hears the other: 250 kbps, 62.5 kHz deviation, Gaussian BT 0.5, 64-bit preamble, the
     // 32-bit sync word "MCCL", an 8-bit length, CRC-16 (CCITT, init 0x1D0F, inverted) and SX126x

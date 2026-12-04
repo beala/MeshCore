@@ -118,6 +118,72 @@ private:
   const Catch& at(int i) const { return _c[(_head + CATCHES - _n + i) % CATCHES]; }   // 0 = oldest
 };
 
+// FLEX frames also say when they were sent. The frame info word (the 4 bytes after the sync word's repeat,
+// bits in the order received) holds the cycle (0-14) and frame (0-127), a BCH(31,21) code and a checksum.
+// Frame n of cycle c starts c * 240 s + n * 1.875 s into the hour of the network's clock (GPS time on the
+// carrier measured: 18 s ahead of UTC). Only a word with no bit errors is taken: a wrong time is worse
+// than none.
+bool flexFrameInfo(const uint8_t* b4, uint8_t* cycle, uint8_t* frame);
+// frames in the hour
+static const int32_t FLEX_HOUR_FRAMES = 15 * 128;
+// A clock read unix_us at the moment the radio stamped the frame's sync word: how far the clock is ahead of
+// the frame's number (us, within +-30 minutes: the number says nothing of the hour). ahead_s = the
+// network's clock minus UTC. The stamp comes 80 bits (50 ms) after the frame starts, plus 0.66 ms in the
+// radio (4186 frames against GPS, 30 Nov: sd 15 us).
+static const int32_t FLEX_STAMP_US = 50660;
+int64_t flexClockAhead(int64_t unix_us, uint8_t cycle, uint8_t frame, int ahead_s);
+
+// How much the clock is known, for moving it to a frame's number (which says nothing of the hour):
+//   TIME_UNSET  nothing says the hour: the number is not used
+//   TIME_FLOOR  the clock was carried through a reset in RAM, so it is behind by the reset and by less than
+//               an hour: it moves forward to the first moment that fits the number
+//   TIME_SET    set (by hand, GPS, or FLEX's time words): it moves to the nearest moment that fits, either way
+enum TimeState : uint8_t { TIME_UNSET = 0, TIME_FLOOR = 1, TIME_SET = 2 };
+// ahead_us from flexClockAhead. Returns the move (us, + forward); 0 with *refused set when the number can't
+// say (not set, or so near half an hour out that ahead and behind look alike).
+int64_t flexFrameMove(uint8_t state, int64_t ahead_us, bool* refused);
+
+// The date and time a frame carries: block information words in block 0 of frame 0 of a cycle (Motorola
+// MC68175 FLEX decoder datasheet, appendix A, tables A-16 to A-19). Local time at the start of that frame.
+struct FlexTimeWords {
+  bool have_date, have_time, have_zone;
+  uint8_t month, day, year;        // year: 0-31, from 1994 modulo 32
+  uint8_t hour, minute, sec8;      // sec8: seconds in 7.5 s steps
+  uint8_t sec64;                   // from the system word: 64ths of a minute to add
+  uint8_t zone;                    // table A-19 code
+  bool standard;                   // local standard time (clear: daylight saving, an hour ahead)
+  uint8_t fixed;                   // the most bits corrected in any word used (0-2)
+};
+// d = the bytes a 2-level 1600 bit/s listen gives after the sync word, 48 or more: the speed code and A6C6
+// again, the frame info word, the second sync, then block 0 (for a 4-level frame its phase A). Words with
+// one or two bit errors are corrected (two leaves no margin: such a frame wants a second that agrees), worse
+// are dropped. False when the block info word can't be read or no
+// date, time or zone word is there.
+bool flexTimeWords(const uint8_t* d, FlexTimeWords* out);
+// table A-19: seconds east of GMT; false for the reserved code
+bool flexZoneSeconds(uint8_t zone, int32_t* east_s);
+// The words as UTC (unix seconds) at the start of the frame. Needs the date, time and zone words. The year is
+// taken as the first that fits from 2026 on. ahead_s = the network's clock minus UTC. False when a field
+// is out of range.
+bool flexWordsUnix(const FlexTimeWords& w, int ahead_s, int64_t* unix_us);
+
+// The clock kept through a reset, in RAM that startup leaves alone: checked by a magic and a sum.
+struct TimeKeep {
+  uint32_t magic, unix_s, check;
+  uint8_t state, pad[3];
+  static const uint32_t MAGIC = 0x544B5031;   // "TKP1"
+  void put(uint32_t t, uint8_t st) { magic = MAGIC; unix_s = t; state = st; pad[0] = pad[1] = pad[2] = 0; check = sum(); }
+  void clear() { magic = 0; check = 0; }
+  bool good() const { return magic == MAGIC && check == sum() && state >= TIME_FLOOR && state <= TIME_SET; }
+  uint32_t sum() const { return (magic ^ (unix_s * 2654435761UL) ^ ((uint32_t)state << 24)) + 0x5A5A1234UL; }
+};
+// the one record (on nRF52 in .noinit RAM, which a reset leaves as it was)
+TimeKeep& timeKeep();
+// a clock earlier than this was never set (the firmware is newer): 1 Jan 2026
+static const uint32_t TIME_MIN_SANE = 1767225600UL;
+// called by clocks that count time themselves whenever something sets them (0: nobody listening)
+extern void (*onClockSet)(uint32_t unix_s);
+
 // The slow offset in use: follows its target with a 1 hour time constant (stepped once per update), so
 // one bad estimate can't jump the clock rate. The first value is taken as is.
 class SlowOffset {

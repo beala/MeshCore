@@ -257,4 +257,143 @@ void SlowOffset::update(int32_t target, uint8_t src) {
   _val = (int32_t)lround(_acc);
 }
 
+bool flexFrameInfo(const uint8_t* b4, uint8_t* cycle, uint8_t* frame) {
+  uint32_t x = 0;   // bit i = the i-th bit received
+  for (int i = 0; i < 32; i++) if (b4[i >> 3] & (0x80 >> (i & 7))) x |= 1UL << i;
+  uint32_t r = 0;   // BCH(31,21), generator 0x769, the first bit received the highest power
+  for (int i = 0; i < 31; i++) {
+    r = (r << 1) | ((x >> i) & 1);
+    if (r & 0x400) r ^= 0x769;
+  }
+  if (r != 0) return false;
+  uint32_t sum = (x & 0xF) + ((x >> 4) & 0xF) + ((x >> 8) & 0xF) + ((x >> 12) & 0xF) + ((x >> 16) & 0xF) + ((x >> 20) & 1);
+  if ((sum & 0xF) != 0xF) return false;
+  uint8_t c = (x >> 4) & 0xF;
+  if (c > 14) return false;
+  *cycle = c;
+  *frame = (x >> 8) & 0x7F;
+  return true;
+}
+
+int64_t flexClockAhead(int64_t unix_us, uint8_t cycle, uint8_t frame, int ahead_s) {
+  const int64_t HOUR = 3600000000LL;
+  int64_t sent = (int64_t)cycle * 240000000LL + (int64_t)frame * 1875000LL + FLEX_STAMP_US;   // on the network's clock
+  int64_t d = (unix_us + (int64_t)ahead_s * 1000000LL - sent) % HOUR;
+  if (d < 0) d += HOUR;
+  if (d >= HOUR / 2) d -= HOUR;
+  return d;
+}
+
+void (*onClockSet)(uint32_t unix_s) = 0;
+
+#if defined(NRF52_PLATFORM)
+static TimeKeep time_keep __attribute__((noinit));
+#else
+static TimeKeep time_keep;
+#endif
+TimeKeep& timeKeep() { return time_keep; }
+
+int64_t flexFrameMove(uint8_t state, int64_t ahead_us, bool* refused) {
+  const int64_t HOUR = 3600000000LL;
+  *refused = false;
+  if (state == TIME_FLOOR) {
+    if (ahead_us > 0 && ahead_us <= 30000000LL) return -ahead_us;   // a little fast: not an hour slow
+    return ahead_us > 0 ? HOUR - ahead_us : -ahead_us;              // forward only
+  }
+  if (state == TIME_SET) {
+    int64_t a = ahead_us < 0 ? -ahead_us : ahead_us;
+    if (a <= 25 * 60000000LL) return -ahead_us;
+  }
+  *refused = true;
+  return 0;
+}
+
+// BCH(31,21) syndrome, generator 0x769, bit 0 received first
+static uint32_t bchSyndrome(uint32_t x) {
+  uint32_t r = 0;
+  for (int i = 0; i < 31; i++) {
+    r = (r << 1) | ((x >> i) & 1);
+    if (r & 0x400) r ^= 0x769;
+  }
+  return r;
+}
+// a block word: up to two bits corrected (*fixed = how many), and the 4-bit checksum over its 21 data bits
+static bool flexWord(uint32_t x, uint32_t* out, uint8_t* fixed) {
+  x &= 0x7FFFFFFFUL;
+  uint8_t n = 0;
+  if (bchSyndrome(x) != 0) {
+    uint32_t flip = 0;
+    for (int i = 0; i < 31 && !flip; i++) if (bchSyndrome(x ^ (1UL << i)) == 0) { flip = 1UL << i; n = 1; }
+    for (int i = 1; i < 31 && !flip; i++)
+      for (int j = 0; j < i && !flip; j++)
+        if (bchSyndrome(x ^ (1UL << i) ^ (1UL << j)) == 0) { flip = (1UL << i) | (1UL << j); n = 2; }
+    if (!flip) return false;
+    x ^= flip;
+  }
+  uint32_t sum = (x & 0xF) + ((x >> 4) & 0xF) + ((x >> 8) & 0xF) + ((x >> 12) & 0xF) + ((x >> 16) & 0xF) + ((x >> 20) & 1);
+  if ((sum & 0xF) != 0xF) return false;
+  *out = x & 0x1FFFFF;
+  if (n > *fixed) *fixed = n;
+  return true;
+}
+
+bool flexTimeWords(const uint8_t* d, FlexTimeWords* out) {
+  memset(out, 0, sizeof(*out));
+  // block 0 starts 104 bits in (code + A6C6 32, info word 32, second sync 40): 8 words interleaved bit by bit
+  uint32_t w[8];
+  memset(w, 0, sizeof(w));
+  for (int i = 0; i < 256; i++) {
+    int b = 104 + i;
+    if (d[b >> 3] & (0x80 >> (b & 7))) w[i & 7] |= 1UL << (i >> 3);
+  }
+  uint32_t biw;
+  if (!flexWord(w[0], &biw, &out->fixed)) return false;
+  int extra = (biw >> 8) & 3;   // block information words after the first
+  bool any = false;
+  for (int k = 1; k <= extra; k++) {
+    uint32_t x;
+    if (!flexWord(w[k], &x, &out->fixed)) continue;
+    uint8_t type = (x >> 4) & 7;
+    uint16_t sb = (x >> 7) & 0x3FFF;   // s13..s0
+    if (type == 1) {
+      out->month = (sb >> 10) & 0xF; out->day = (sb >> 5) & 0x1F; out->year = sb & 0x1F;
+      out->have_date = any = true;
+    } else if (type == 2) {
+      out->sec8 = (sb >> 11) & 7; out->minute = (sb >> 5) & 0x3F; out->hour = sb & 0x1F;
+      out->have_time = any = true;
+    } else if (type == 5 && ((sb & 0xF) == 4 || (sb & 0xF) == 5)) {
+      out->sec64 = (sb >> 11) & 7; out->standard = (sb >> 9) & 1; out->zone = (sb >> 4) & 0x1F;
+      out->have_zone = any = true;
+    }
+  }
+  return any;
+}
+
+bool flexZoneSeconds(uint8_t zone, int32_t* east_s) {
+  // table A-19, minutes east of GMT
+  static const int16_t M[32] = { 0, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600, 660, 720, 210, 270, 330,
+                                 -32768, 345, 390, 570, -210, -660, -600, -540, -480, -420, -360, -300, -240, -180, -120, -60 };
+  if (zone > 31 || M[zone] == -32768) return false;
+  *east_s = (int32_t)M[zone] * 60;
+  return true;
+}
+
+bool flexWordsUnix(const FlexTimeWords& w, int ahead_s, int64_t* unix_us) {
+  int32_t east;
+  if (!w.have_date || !w.have_time || !w.have_zone || !flexZoneSeconds(w.zone, &east)) return false;
+  if (w.month < 1 || w.month > 12 || w.day < 1 || w.day > 31 || w.hour > 23 || w.minute > 59) return false;
+  int y = 1994 + w.year;
+  while (y < 2026) y += 32;
+  // days from 1 Jan 1970 (the civil calendar)
+  int m = w.month, yy = m <= 2 ? y - 1 : y;
+  int era = yy / 400, yoe = yy - era * 400;
+  int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + w.day - 1;
+  int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  int64_t days = (int64_t)era * 146097 + doe - 719468;
+  int64_t local_us = (days * 86400 + w.hour * 3600 + w.minute * 60) * 1000000LL + w.sec8 * 7500000LL + w.sec64 * 937500LL;
+  // local standard time is GMT + east; daylight saving time an hour more
+  *unix_us = local_us - (int64_t)(east + (w.standard ? 0 : 3600) + ahead_s) * 1000000LL;
+  return true;
+}
+
 }  // namespace clockcal

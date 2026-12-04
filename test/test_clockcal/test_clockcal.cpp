@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 #include <helpers/ClockCal.h>
+#include <Arduino.h>
+static inline void randomSeed(long) { }                   // Arduino's, for the RNG class in ArduinoHelpers.h
+static inline long random(long lo, long hi) { return lo + (hi - lo) / 2; }
+#include <helpers/ArduinoHelpers.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -227,6 +231,227 @@ TEST(SlowOffset, StartsAtTheFirstValueThenSlews) {
   EXPECT_GT(s.value(), -40);
   for (int i = 0; i < 600; i++) s.update(-40, SRC_FLEX);
   EXPECT_NEAR(-40, s.value(), 2);
+}
+
+// frames caught on 929.9375 MHz, 1 Dec 2026 (the 4 bytes after b068a6c6)
+TEST(FlexTime, ReadsCycleAndFrame) {
+  uint8_t c = 0, f = 0;
+  const uint8_t a[4] = { 0x46, 0x2c, 0x06, 0x0a }, b[4] = { 0x86, 0xac, 0x05, 0x6e };
+  ASSERT_TRUE(flexFrameInfo(a, &c, &f));
+  EXPECT_EQ(6, c);
+  EXPECT_EQ(52, f);
+  ASSERT_TRUE(flexFrameInfo(b, &c, &f));
+  EXPECT_EQ(6, c);
+  EXPECT_EQ(53, f);
+}
+
+TEST(FlexTime, RefusesAnyBitError) {
+  uint8_t c, f;
+  for (int i = 0; i < 31; i++) {
+    uint8_t a[4] = { 0x46, 0x2c, 0x06, 0x0a };
+    a[i >> 3] ^= 0x80 >> (i & 7);
+    EXPECT_FALSE(flexFrameInfo(a, &c, &f)) << i;
+  }
+  const uint8_t junk[4] = { 0x07, 0xf4, 0x02, 0x01 };   // a damaged word from the first night
+  EXPECT_FALSE(flexFrameInfo(junk, &c, &f));
+}
+
+TEST(FlexTime, ClockAheadOfTheFrameNumber) {
+  // cycle 6 frame 52 starts 1537.5 s into the network's hour; the stamp comes 50.66 ms later. The network
+  // runs 18 s ahead of UTC, so a right clock reads xx:25:19.55066 at the stamp (unix 1796185519 is xx:25:19)
+  const int64_t right = 1796185519550660LL;
+  EXPECT_EQ(0, flexClockAhead(right, 6, 52, 18));
+  EXPECT_EQ(2000000, flexClockAhead(right + 2000000, 6, 52, 18));
+  EXPECT_EQ(-1200000000LL, flexClockAhead(right - 1200000000LL, 6, 52, 18));
+  EXPECT_EQ(-18000000, flexClockAhead(right, 6, 52, 0));           // were the network on UTC, this clock would be 18 s behind
+  // the number says nothing of the hour: 40 minutes ahead reads as 20 behind
+  EXPECT_EQ(-1200000000LL, flexClockAhead(right + 2400000000LL, 6, 52, 18));
+  EXPECT_EQ(0, flexClockAhead(right + 1875000, 6, 53, 18));
+  EXPECT_EQ(0, flexClockAhead(right - 1537500000LL + 3600000000LL, 0, 0, 18));   // the next hour's first frame
+}
+
+static void hexBytes(const char* h, uint8_t* out) {
+  for (int i = 0; h[i] && h[i + 1]; i += 2) { char b[3] = { h[i], h[i + 1], 0 }; out[i / 2] = (uint8_t)strtoul(b, NULL, 16); }
+}
+
+// 929.9375 MHz, 1 Dec 2026 21:35:42 MST (04:35:42 UTC on the 2nd): frame 0 of cycle 9, the 48 bytes after the sync
+static const char* FRAME_2136 = "b068a6c66900000faaae85551f37806b165a24133888b50fb5c1083f1595340644461bf47b9781a9d6d0a359899bc1a0";
+// 21:47:42 (cycle 12), with bit errors in 5 of the 8 words; 23:11:42 (cycle 3)
+static const char* FRAME_2148 = "b068a6c6c300063aaaae8555171d0246bd502f1a3802b70f34c888171015350545459a57763bae883bd602742c624885";
+static const char* FRAME_2312 = "b068a6c63c000314aaae85551690a9683d522d1238a8bc0ebdc100363414160444443662d79f0c247e142a02adb9e2c3";
+// the frame after the first: no time words
+static const char* FRAME_PLAIN = "b068a6c6a980036baaae855517aa824a3a562a165e4e32e2a202426e3e2a2222222252b256be02ca2e8a9a5eca800001";
+
+TEST(FlexTime, ReadsDateTimeAndZoneWords) {
+  uint8_t d[48];
+  FlexTimeWords w;
+  uint8_t c, f;
+  hexBytes(FRAME_2136, d);
+  ASSERT_TRUE(flexFrameInfo(&d[4], &c, &f));
+  EXPECT_EQ(9, c);
+  EXPECT_EQ(0, f);
+  ASSERT_TRUE(flexTimeWords(d, &w));
+  EXPECT_TRUE(w.have_date && w.have_time && w.have_zone);
+  EXPECT_EQ(12, w.month);
+  EXPECT_EQ(1, w.day);
+  EXPECT_EQ(0, w.year);
+  EXPECT_EQ(21, w.hour);
+  EXPECT_EQ(36, w.minute);       // 4 minutes a cycle: cycle 9 starts at :36 on the network's clock
+  EXPECT_EQ(0, w.sec8);
+  EXPECT_EQ(0x19, w.zone);       // GMT-7
+  EXPECT_TRUE(w.standard);
+  int64_t us = 0;
+  ASSERT_TRUE(flexWordsUnix(w, 18, &us));
+  EXPECT_EQ(1796186142000000LL, us);   // 2 Dec 2026 04:35:42 UTC: the host logged the frame at ...142.393
+  hexBytes(FRAME_2312, d);
+  ASSERT_TRUE(flexTimeWords(d, &w));
+  EXPECT_EQ(2, w.fixed);
+  ASSERT_TRUE(flexWordsUnix(w, 18, &us));
+  EXPECT_EQ(1796191902000000LL, us);   // logged at ...902.929
+  hexBytes(FRAME_PLAIN, d);
+  EXPECT_FALSE(flexTimeWords(d, &w));
+}
+
+TEST(FlexTime, CorrectsUpToTwoBitsAndSaysSo) {
+  uint8_t d[48];
+  FlexTimeWords w;
+  int64_t us;
+  hexBytes(FRAME_2136, d);
+  ASSERT_TRUE(flexTimeWords(d, &w));
+  EXPECT_EQ(0, w.fixed);
+  d[20] ^= 0x10;                 // one bit in block 0
+  ASSERT_TRUE(flexTimeWords(d, &w));
+  EXPECT_EQ(1, w.fixed);
+  ASSERT_TRUE(flexWordsUnix(w, 18, &us));
+  EXPECT_EQ(1796186142000000LL, us);
+  hexBytes(FRAME_2148, d);       // as caught: 2 bits wrong in three of its words
+  ASSERT_TRUE(flexTimeWords(d, &w));
+  EXPECT_EQ(2, w.fixed);
+  ASSERT_TRUE(flexWordsUnix(w, 18, &us));
+  EXPECT_EQ(1796186862000000LL, us);   // 04:47:42 UTC, logged at ...862.864
+}
+
+TEST(FlexTime, ZonesDatesAndDaylightSaving) {
+  int32_t e;
+  ASSERT_TRUE(flexZoneSeconds(0x19, &e)); EXPECT_EQ(-7 * 3600, e);
+  ASSERT_TRUE(flexZoneSeconds(0x00, &e)); EXPECT_EQ(0, e);
+  ASSERT_TRUE(flexZoneSeconds(0x0C, &e)); EXPECT_EQ(12 * 3600, e);
+  ASSERT_TRUE(flexZoneSeconds(0x0F, &e)); EXPECT_EQ(5 * 3600 + 1800, e);
+  ASSERT_TRUE(flexZoneSeconds(0x11, &e)); EXPECT_EQ(5 * 3600 + 2700, e);
+  ASSERT_TRUE(flexZoneSeconds(0x14, &e)); EXPECT_EQ(-(3 * 3600 + 1800), e);
+  ASSERT_TRUE(flexZoneSeconds(0x1F, &e)); EXPECT_EQ(-3600, e);
+  EXPECT_FALSE(flexZoneSeconds(0x10, &e));
+  FlexTimeWords w;
+  memset(&w, 0, sizeof(w));
+  w.have_date = w.have_time = w.have_zone = true;
+  // 31 Dec 2026 17:00:00 local standard time, GMT-7, on a network 18 s ahead: 23:59:42 UTC that day
+  w.month = 12; w.day = 31; w.year = 0; w.hour = 17; w.minute = 0; w.zone = 0x19; w.standard = true;
+  int64_t us;
+  ASSERT_TRUE(flexWordsUnix(w, 18, &us));
+  EXPECT_EQ(1798761582000000LL, us);
+  // 17:04 is past midnight UTC: 1 Jan 2027 00:03:42
+  w.minute = 4;
+  ASSERT_TRUE(flexWordsUnix(w, 18, &us));
+  EXPECT_EQ(1798761822000000LL, us);
+  // 1 Jul 2027 18:00 daylight saving time in the same zone = 17:00 standard = 00:00 UTC on the 2nd, less 18 s
+  w.month = 7; w.day = 1; w.year = 1; w.hour = 18; w.minute = 0; w.standard = false;
+  ASSERT_TRUE(flexWordsUnix(w, 18, &us));
+  EXPECT_EQ(1814486382000000LL, us);
+  w.zone = 0x10;
+  EXPECT_FALSE(flexWordsUnix(w, 18, &us));
+  w.zone = 0x19; w.month = 13;
+  EXPECT_FALSE(flexWordsUnix(w, 18, &us));
+}
+
+TEST(FlexTime, MovesByWhatIsKnownOfTheClock) {
+  bool no;
+  const int64_t S = 1000000LL, MIN = 60 * S;
+  // never set: the number can't say
+  EXPECT_EQ(0, flexFrameMove(TIME_UNSET, -3 * S, &no)); EXPECT_TRUE(no);
+  // carried through a reset: forward only, up to an hour
+  EXPECT_EQ(3 * S, flexFrameMove(TIME_FLOOR, -3 * S, &no)); EXPECT_FALSE(no);
+  EXPECT_EQ(20 * MIN, flexFrameMove(TIME_FLOOR, -20 * MIN, &no));
+  EXPECT_EQ(40 * MIN, flexFrameMove(TIME_FLOOR, 20 * MIN, &no));    // reads 20 minutes fast: it is 40 slow
+  EXPECT_EQ(-2 * S, flexFrameMove(TIME_FLOOR, 2 * S, &no));         // unless only just fast
+  // set: the nearest fit, either way, but not near half an hour
+  EXPECT_EQ(-20 * MIN, flexFrameMove(TIME_SET, 20 * MIN, &no)); EXPECT_FALSE(no);
+  EXPECT_EQ(20 * MIN, flexFrameMove(TIME_SET, -20 * MIN, &no));
+  EXPECT_EQ(0, flexFrameMove(TIME_SET, 28 * MIN, &no)); EXPECT_TRUE(no);
+}
+
+TEST(TimeKeep, GoodOnlyAsWritten) {
+  TimeKeep k;
+  memset(&k, 0xA5, sizeof(k));
+  EXPECT_FALSE(k.good());
+  k.put(1796224000, TIME_SET);
+  EXPECT_TRUE(k.good());
+  k.unix_s++;
+  EXPECT_FALSE(k.good());
+  k.put(1796224000, TIME_UNSET);
+  EXPECT_FALSE(k.good());
+  k.put(1796224000, TIME_FLOOR);
+  k.clear();
+  EXPECT_FALSE(k.good());
+}
+
+// the clock moved by adjustMs: forward at once, back by standing still, never reading earlier
+TEST(ClockAdjust, ForwardAtOnceBackByStandingStill) {
+  VolatileRTCClock c;
+  c.setCurrentTime(1796224000);
+  int64_t ms = 0;
+  g_mock_millis += 250;
+  ASSERT_TRUE(c.getTimeMs(&ms));
+  EXPECT_EQ(1796224000250LL, ms);
+  ASSERT_TRUE(c.adjustMs(4971));
+  c.getTimeMs(&ms);
+  EXPECT_EQ(1796224005221LL, ms);
+  EXPECT_EQ(1796224005u, c.getCurrentTime());
+
+  ASSERT_TRUE(c.adjustMs(-3215));          // 3.215 s fast: the target drops at once, the clock itself waits
+  c.getTimeMs(&ms);
+  EXPECT_EQ(1796224002006LL, ms);
+  uint32_t last = c.getCurrentTime();
+  EXPECT_EQ(1796224005u, last);
+  for (int i = 0; i < 60; i++) {           // 6 s in 100 ms steps
+    g_mock_millis += 100;
+    c.tick();
+    EXPECT_GE(c.getCurrentTime(), last);
+    last = c.getCurrentTime();
+    c.getTimeMs(&ms);
+    EXPECT_EQ(1796224002006LL + (i + 1) * 100, ms);
+  }
+  EXPECT_EQ(1796224008u, c.getCurrentTime());   // 6 s on from the target: the hold is over
+
+  c.adjustMs(-1000);                       // a move forward takes off what is left of a hold
+  c.adjustMs(400);
+  g_mock_millis += 600;
+  c.getTimeMs(&ms);
+  EXPECT_EQ(1796224008006LL, ms);
+  EXPECT_EQ(1796224008u, c.getCurrentTime());
+}
+
+static uint32_t g_set_seen = 0;
+TEST(ClockAdjust, StepsEitherWayAndTellsWhoListensWhenSet) {
+  VolatileRTCClock c;
+  onClockSet = [](uint32_t t) { g_set_seen = t; };
+  c.setCurrentTime(1796224000);
+  EXPECT_EQ(1796224000u, g_set_seen);
+  g_set_seen = 0;
+  int64_t ms = 0;
+  ASSERT_TRUE(c.stepMs(-1500250));           // 25 minutes fast: back at once
+  c.getTimeMs(&ms);
+  EXPECT_EQ(1796222499750LL, ms);
+  EXPECT_EQ(1796222499u, c.getCurrentTime());
+  ASSERT_TRUE(c.stepMs(81456049000LL));      // a clock at nothing set years on (more than 32 bits of ms)
+  c.getTimeMs(&ms);
+  EXPECT_EQ(1877678548750LL, ms);
+  c.adjustMs(-2000);
+  ASSERT_TRUE(c.stepMs(1000));               // a step ends a hold
+  g_mock_millis += 500;
+  c.getTimeMs(&ms);
+  EXPECT_EQ(1877678548250LL, ms);
+  EXPECT_EQ(0u, g_set_seen);                 // moves by the clock correction are not "sets"
+  onClockSet = 0;
 }
 
 int main(int argc, char **argv) {
