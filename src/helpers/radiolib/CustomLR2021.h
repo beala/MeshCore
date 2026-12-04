@@ -70,6 +70,17 @@ private:
   uint32_t _fifo_rx_base = 0, _fifo_rx_size = 0;   // its usual place, to put it back
   int16_t rxFifoBig(bool on);
   int16_t resetRxStats();
+
+  // ---- LoRa receive FIFO (plain mesh receive: not the scanner, a listen or the copy link) ----
+  // The chip stays in receive after a packet, and appends each packet's bytes to the FIFO as they
+  // arrive. So the FIFO can hold more than the packet that just finished: the start of the next one
+  // (already on the air), or a whole second packet if the main loop was late. The chip reports only
+  // the last packet's length. readData() uses the chip's count of finished packets to tell these apart.
+  bool _rx_valid = false;       // _rx_seen is the chip's packet count as of the last read or receive start
+  uint16_t _rx_seen = 0;
+  uint32_t _rx_resyncs = 0;     // times the FIFO couldn't be trusted and was emptied (packets lost)
+  uint32_t _rx_kept = 0;        // reads that left the next packet's first bytes in place
+  void rxResync();
   int16_t ookStart(float fMHz, uint32_t bps, float rxbwKHz, uint16_t pattern, uint8_t patBits, uint8_t pktLen,
                    uint8_t crcLen, uint8_t manchester, uint8_t threshDb, uint8_t gain, int8_t threshDbm,
                    const uint8_t* sync = NULL, uint8_t syncLen = 0, uint8_t patRepeats = 0);
@@ -449,10 +460,28 @@ private:
     bool getRxBoostedGainMode() const { return (isHighFreqPath() ? _rx_gain_hf : _rx_gain_lf) != 0; }
 
     int16_t startReceive() override {
+      _rx_valid = false;
       if (_scan_loaded && _scan_extra_n > 0) return scanStart();
       // include the PREAMBLE_DETECTED irq bit in reported flags
-      return LR2021::startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+      int16_t st = LR2021::startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+      if (st == RADIOLIB_ERR_NONE) {
+        // Every receive starts with an empty FIFO and a fresh packet count: nothing a transmit, a
+        // listen or an earlier receive left behind may sit in front of the next packet.
+        uint16_t crc, hdr, fs;
+        _rx_valid = clearRxFifo() == RADIOLIB_ERR_NONE
+                    && clearFifoIrqFlags(0x3F, 0) == RADIOLIB_ERR_NONE
+                    && getLoRaRxStats(&_rx_seen, &crc, &hdr, &fs) == RADIOLIB_ERR_NONE;
+      }
+      return st;
     }
+
+    // Reads the packet that just finished, leaving alone a packet that is still arriving.
+    int16_t readData(uint8_t* data, size_t len) override;
+    // After a read: did another packet finish that no interrupt edge announced (its RxDone came while
+    // the flag was still set, or the edge fell inside the read)?
+    bool rxPacketWaiting();
+    uint32_t rxResyncs() const { return _rx_resyncs; }
+    uint32_t rxKept() const { return _rx_kept; }
 
     // isReceiving() follows one packet through the IRQ flags; when the flags are cleared (a new
     // receive or transmit, a packet read, the end of a listen), that packet is over. Without this, a

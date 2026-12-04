@@ -294,8 +294,42 @@ public:
     uint32_t prev_sum = _last_rx_sum;
     bool was_rx = isInRecvMode();
     bool had_irq = isIrqPending();
+#ifdef RXFIFO_TEST
+    // Bench test of the receive FIFO: optionally leave a finished packet unread for a while (a late
+    // main loop), then note what the chip holds just before the read and what the read returned.
+    FifoNote fn = { 0, 0xFFFF, 0, 0, 0xFFFF, 0, 0, 0, 0, 0, 0, 0 };
+    if (had_irq && !r->isScanning() && was_rx) {
+      if (!_ft_holding) { _ft_holding = true; _ft_irq_at = millis(); }
+      if (_ft_hold_ms && millis() - _ft_irq_at < _ft_hold_ms) return 0;
+      _ft_holding = false;
+      fn.held = (uint16_t)(millis() - _ft_irq_at);
+      r->getRxFifoLevel(&fn.lvl_before);
+      fn.plen = (uint16_t)r->getPacketLength();
+      fn.irq = r->getIrqStatus();
+      uint16_t fs = 0;
+      r->getLoRaRxStats(&fn.rx, &fn.crc, &fn.hdr, &fs);
+      uint8_t tf = 0;
+      r->getFifoIrqFlags(&fn.ff, &tf);
+      _ft_reads++;
+      if (fn.lvl_before != fn.plen) _ft_odd++;
+    }
     int len = RadioLibWrapper::recvRaw(bytes, sz);
+    if (had_irq && !r->isScanning() && was_rx) {
+      r->getRxFifoLevel(&fn.lvl_after);
+      fn.len = (int16_t)len;
+      uint32_t sum = 2166136261u;
+      for (int i = 0; i < len; i++) sum = (sum ^ bytes[i]) * 16777619u;
+      fn.sum = (uint16_t)(sum ^ (sum >> 16));
+      fn.at = millis();
+      _ft_log.add(fn);
+      if (fn.lvl_before != fn.plen || len <= 0) _ft_oddlog.add(fn);
+    }
+#else
+    int len = RadioLibWrapper::recvRaw(bytes, sz);
+#endif
     if (had_irq) r->resetActivity();   // that packet is over: its flags were cleared with the read
+    // Another packet may have finished with no interrupt edge to say so (see CustomLR2021::readData)
+    if (had_irq && was_rx && isInRecvMode() && r->rxPacketWaiting()) markIrqPending();
     if (len > 0) logEvent('R', len);
     else if (getPacketsRecvErrors() != errs) logEvent('E', 0);
     if (!isInRecvMode() && !was_rx) logEvent('S', 0);
@@ -709,6 +743,53 @@ public:
       formatRxGains(reply);
       return true;
     }
+#ifdef RXFIFO_TEST
+    if (memcmp(command, "set dbg.rxhold ", 15) == 0) {   // ms to leave each finished packet unread
+      _ft_hold_ms = (uint32_t)atoi(&command[15]);
+      sprintf(reply, "OK - %lu", (unsigned long)_ft_hold_ms);
+      return true;
+    }
+    if (strcmp(command, "get dbg.fifon") == 0) {   // reads, and reads where the level wasn't the packet's length
+      sprintf(reply, "> %lu reads, %lu odd, %lu resyncs, %lu kept", (unsigned long)_ft_reads, (unsigned long)_ft_odd,
+              (unsigned long)((CustomLR2021 *)_radio)->rxResyncs(), (unsigned long)((CustomLR2021 *)_radio)->rxKept());
+      return true;
+    }
+    if (strcmp(command, "get dbg.fifoodd") == 0) {   // the odd ones only, newest first
+      uint32_t now = millis();
+      int n = sprintf(reply, ">");
+      for (int i = 0; i < _ft_oddlog.count(); i++) {
+        const FifoNote& e = _ft_oddlog.get(i);
+        char entry[64];
+        int k = sprintf(entry, " %lu %u/%u>%d %lx %u,%u,%u f%x", (unsigned long)((now - e.at) / 1000), (unsigned)e.lvl_before,
+                        (unsigned)e.plen, (int)e.len, (unsigned long)e.irq, (unsigned)e.rx, (unsigned)e.crc, (unsigned)e.hdr, (unsigned)e.ff);
+        if (n + k > REPLY_MAX) break;
+        strcpy(&reply[n], entry);
+        n += k;
+      }
+      return true;
+    }
+    if (memcmp(command, "get dbg.fifo", 12) == 0) {   // newest first: age:held level/pktlen>read/level-after irq sum
+      uint32_t now = millis();
+      int skip = command[12] == ' ' ? atoi(&command[13]) : 0;
+      int n = sprintf(reply, ">");
+      for (int i = skip; i < _ft_log.count(); i++) {
+        const FifoNote& e = _ft_log.get(i);
+        char entry[64];
+        int k = sprintf(entry, " %lu:%u %u/%u>%d/%u %lx %04x %u,%u,%u f%x", (unsigned long)(now - e.at), (unsigned)e.held, (unsigned)e.lvl_before,
+                        (unsigned)e.plen, (int)e.len, (unsigned)e.lvl_after, (unsigned long)e.irq, (unsigned)e.sum,
+                        (unsigned)e.rx, (unsigned)e.crc, (unsigned)e.hdr, (unsigned)e.ff);
+        if (n + k > REPLY_MAX) break;
+        strcpy(&reply[n], entry);
+        n += k;
+      }
+      return true;
+    }
+#endif
+    if (strcmp(command, "get radio.fifo") == 0) {   // see CustomLR2021::readData
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      sprintf(reply, "> %lu kept, %lu emptied", (unsigned long)r->rxKept(), (unsigned long)r->rxResyncs());
+      return true;
+    }
     if (strcmp(command, "get radio.log") == 0) {   // newest first, ms before now
       uint32_t now = millis();
       int n = sprintf(reply, ">");
@@ -1118,6 +1199,14 @@ public:
 
     int _last_gain_step = -1;
     RecentHistory<RadioEvent, RADIO_LOG> _radio_log;
+#ifdef RXFIFO_TEST
+    struct FifoNote { uint32_t at; uint16_t lvl_before, plen; int16_t len; uint16_t lvl_after; uint32_t irq; uint16_t sum; uint16_t held; uint16_t rx, crc, hdr; uint8_t ff; };
+    RecentHistory<FifoNote, 12> _ft_log;
+    RecentHistory<FifoNote, 12> _ft_oddlog;
+    uint32_t _ft_reads = 0, _ft_odd = 0;
+    uint32_t _ft_hold_ms = 0, _ft_irq_at = 0;
+    bool _ft_holding = false;
+#endif
     void logEvent(char what, uint16_t arg) { _radio_log.add({ (uint32_t)millis(), what, arg }); }
     RecentHistory<TxFault, TX_FAULT_HISTORY> _tx_faults;
     RecentHistory<RxGain, RX_GAIN_HISTORY> _rx_gains;

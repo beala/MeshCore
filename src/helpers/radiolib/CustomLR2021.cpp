@@ -188,6 +188,85 @@ int16_t CustomLR2021::scanGetStatus(ScanStatus* st) {
   return state;
 }
 
+// ---- LoRa receive FIFO ----
+
+// The FIFO can't be trusted (see readData): empty it and start counting again. Whatever was in it is
+// lost, and so is a packet arriving right now (its first bytes go; its read then comes up short and
+// lands here again).
+void CustomLR2021::rxResync() {
+  _rx_resyncs++;
+  clearRxFifo();
+  clearFifoIrqFlags(0x3F, 0);
+  clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
+  uint16_t crc, hdr, fs;
+  _rx_valid = getLoRaRxStats(&_rx_seen, &crc, &hdr, &fs) == RADIOLIB_ERR_NONE;
+}
+
+int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
+  // RadioLib's read takes the LAST packet's length from the FRONT of the FIFO, then empties the FIFO
+  // and clears every flag. That is right only when the FIFO holds exactly one finished packet.
+  // Measured on the bench (two packets 30 ms apart, the read delayed):
+  //  - read while the next packet was arriving: its first bytes were emptied out and its header
+  //    flag cleared, so it was lost and counted as a receive error;
+  //  - read after both had finished: the first packet's bytes came back at the second one's length,
+  //    reported as a good CRC.
+  if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0) return LR2021::readData(data, len);
+
+  uint32_t irq = getIrqStatus();
+  uint16_t rx = 0, crc = 0, hdr = 0, fs = 0, level = 0;
+  uint8_t rf = 0, tf = 0;
+  int16_t st = getLoRaRxStats(&rx, &crc, &hdr, &fs);
+  if (st == RADIOLIB_ERR_NONE) st = getRxFifoLevel(&level);
+  if (st == RADIOLIB_ERR_NONE) st = getFifoIrqFlags(&rf, &tf);
+  if (st != RADIOLIB_ERR_NONE) {
+    rxResync();
+    return st;
+  }
+  size_t plen = getPacketLength();
+  uint16_t done = (uint16_t)(rx - _rx_seen);   // packets finished since the last read (the count wraps)
+
+  // Exactly one packet finished, all of it is there, and nothing was ever pushed out of a full FIFO:
+  // it is the one at the front. Bytes behind it belong to a packet still arriving.
+  // Two or more finished: only the last one's length is known, so the first can't be cut out.
+  if (done != 1 || plen == 0 || level < plen || (rf & (0x10 | 0x20))) {   // 0x10 overflow, 0x20 underflow
+    rxResync();
+    return RADIOLIB_ERR_LORA_HEADER_DAMAGED;   // not a CRC failure: there are no bytes to keep as a damaged packet
+  }
+
+  size_t take = (len != 0 && len < plen) ? len : plen;
+  st = readRadioRxFifo(data, take);
+  size_t rest = plen - take;                 // more than the caller has room for: still has to leave the FIFO
+  while (st == RADIOLIB_ERR_NONE && rest > 0) {
+    uint8_t drop[16];
+    size_t k = rest < sizeof(drop) ? rest : sizeof(drop);
+    st = readRadioRxFifo(drop, k);
+    rest -= k;
+  }
+  if (st != RADIOLIB_ERR_NONE) {
+    rxResync();
+    return st;
+  }
+  _rx_seen = rx;
+
+  if (level == plen) {
+    st = clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
+  } else {
+    // The next packet is on the air with its header in: keep its preamble and header flags, so
+    // isReceiving() stays true and nothing is sent over it. Its RxDone will bring the next read.
+    _rx_kept++;
+    st = clearIrqState(RADIOLIB_LR2021_IRQ_ALL & ~(RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED | RADIOLIB_LR2021_IRQ_LORA_HEADER_VALID));
+  }
+  if (irq & RADIOLIB_LR2021_IRQ_CRC_ERROR) return RADIOLIB_ERR_CRC_MISMATCH;   // after the read: the bytes are the caller's to keep
+  return st;
+}
+
+bool CustomLR2021::rxPacketWaiting() {
+  if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0) return false;
+  uint16_t rx = 0, crc, hdr, fs;
+  if (getLoRaRxStats(&rx, &crc, &hdr, &fs) != RADIOLIB_ERR_NONE) return false;
+  return rx != _rx_seen;
+}
+
 // ---- FSK listen ----
 
 // The chip's receive counters (GetGfskRxStats and the like) run on until reset, across packet types:

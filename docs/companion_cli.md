@@ -474,12 +474,14 @@ Radio parameters are common to all roles and handled by `CommonRadioPrefs`.
 #### See what the radio did lately (LR2021 only)
 **Usage:**
 - `get radio.log`: the last 24 radio events, newest first, as milliseconds ago and a letter: `X` a transmit started (then the header byte × 256 + length), `T` it ended, `R` a packet heard (its length), `E` one heard with an error, `S` receive couldn't start, `L` a weather/aircraft/meter listen started (modem + 1), `l` it ended (ms it ran), `C` a transmit cut it short, `H` it was skipped for mesh traffic
+- `get radio.fifo`: since boot, how many packets were read with the next packet already arriving behind them (`kept`: both are read), and how many times the chip's receive buffer held more than could be told apart and was emptied (`emptied`: those packets were lost)
 - `get radio.chip`: the chip's mode, packet type (0 LoRa, 2 GFSK, 10 OOK), IRQ flags and RSSI now; whether the firmware has it receiving; the listen state (0 none, 1 waiting, 2 listening) and how long listens still wait for repeats
 
 **Example reply:** `> 685R37 2448T 2662X5413` (a 37-byte channel message sent 2.7 s ago, a 37-byte repeat heard 0.7 s ago)
 
 **Notes:**
 - For checking how listens and the mesh share the radio, e.g. whether a repeat was missed because a listen had the radio.
+- **About `radio.fifo`.** The LR2021 keeps receiving after a packet and adds each packet's bytes to one 256-byte buffer as they arrive. When a packet is read a little late, the start of the next one is already in the buffer behind it. The read used to empty the whole buffer, which lost that next packet; and if two packets had finished before the read, it returned the first one's bytes at the second one's length as a good packet. Now the chip's count of finished packets says what the buffer holds: one finished packet is read on its own and the rest is left for the next read; two or more, or an overflow, and the buffer is emptied and nothing is passed on. `emptied` going up means the main loop was held up for longer than a whole packet takes to arrive.
 
 ---
 

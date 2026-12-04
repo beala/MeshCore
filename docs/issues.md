@@ -14,8 +14,8 @@ Current and time figures are estimates from datasheets or arithmetic, none measu
 
 **Origin.** *fork* means the code is only in this fork. *upstream* means the same code is on `origin/dev`.
 
-Where to start: 11 and 19 are checked and have small fixes. Numbers are kept when an entry is
-removed, so they stay as they were in the audit (1 and 12 are fixed).
+Where to start: 19 is checked and has a small fix. Numbers are kept when an entry is
+removed, so they stay as they were in the audit (1, 11 and 12 are fixed).
 
 ## Fork code, on by default
 
@@ -144,21 +144,6 @@ removed, so they stay as they were in the audit (1 and 12 are fixed).
 
 ## Upstream code a stranger can trigger over the air
 
-### 11. Admin commands can be replayed after any reboot
-
-- **Where:** `src/helpers/ClientACL.cpp:22-45` (load zeroes the entry), repeater `MyMesh.cpp:885`
-  (`sender_timestamp >= client->last_timestamp`); same pattern in the room server (about `:455`) and the
-  sensor (`SensorMesh.cpp`, about `:650`). Upstream. Checked.
-- **What happens:** the replay check is the last timestamp seen from each client. It isn't saved, so after
-  a reboot it is 0, while the admin's shared secret is saved. Any recorded admin packet is accepted again:
-  `reboot`, `set repeat off`, `password <old>`, `set radio`.
-- **Trigger:** someone who once recorded an admin's remote command replays it after a power cut. Replaying
-  `reboot` after each boot keeps the node down.
-- **Cost:** a stranger can take the node off the air or put an old password back.
-- **Confirm:** send `get name` remotely, record the raw frame, reboot the repeater, replay it from the
-  Heltec TX console, and see a reply.
-- **Fix idea:** refuse timestamps older than the node's own clock minus a margin, or save the timestamps.
-
 ### 13. The room server rewrites its client file on every login
 
 - **Where:** `examples/simple_room_server/MyMesh.cpp:380`, saved at `:1084`. Upstream. Checked.
@@ -204,6 +189,10 @@ removed, so they stay as they were in the audit (1 and 12 are fixed).
   - A saved user who logs in with the guest password is demoted to guest.
   - A replayed PATH packet (once out of the 160-entry duplicate table) puts an old route back; on the
     sensor it also schedules a flash save.
+  - Left from issue 11 (admin replay after a reboot, fixed for admins by `/s_stamps`): a room-password
+    user isn't saved, so a recorded login and the posts after it can be replayed after a reboot; requests
+    newer than an admin's last command can be too. The fix itself has unit tests but no bench replay yet:
+    record a remote `get name` frame, reboot the repeater, replay it from the Heltec, expect no reply.
 - **Confirm:** unit tests on `ClientACL`; replay a recorded PATH frame and check `get flash.wear` on a
   sensor.
 
@@ -324,21 +313,20 @@ These compound, so they are best fixed together.
 - **Confirm:** cut power from a GPIO triggered right after a save debug line, many times.
 - **Fix idea:** write a temporary file and rename, as the crypto policy A/B files already do.
 
-### 27. LR2021: two packets waiting in the receive buffer may be read as one
+### 27. LR2021 receive buffer: fixed in the fork, still in upstream
 
-- **Where:** `src/helpers/radiolib/RadioLibWrappers.cpp:158-176`, RadioLib `LR2021::readData`,
-  `CustomLR2021.cpp:696-720` (`fskStopInternal`). Continuous receive plus RadioLib's read is upstream; the
-  leftovers from FSK listens are fork. Bench.
-- **What happens:** the datasheet (5.3.1) says continuous receive appends each packet to the FIFO. RadioLib
-  reads the last packet's length from the FIFO's head, then clears it. If two packets arrive before the
-  host reads, it gets the first one's bytes cut or padded to the second one's length, reported as CRC good.
-  A transmit that cuts a reception, or a listen ended mid-frame, may leave bytes behind the same way.
-- **Trigger:** a main-loop stall longer than a packet (a contacts save is 1–1.5 s by estimate) while two
-  packets arrive. Not with `mt on`, where the scanner parks after each packet.
-- **Cost:** both packets lost; a repeater floods the mixed one, since it can't check MACs.
-- **Confirm:** read the FIFO level (0x011C) before each read and count mismatches with the packet length.
-  Bench: stall the loop 2 s while the Heltec sends two packets 300 ms apart.
-- **Fix idea:** discard surplus bytes before the read; clear the FIFO before each LoRa receive start.
+- **Was:** `RadioLibWrappers.cpp` keeps the LR2021 in receive after a packet, and RadioLib's `readData` takes
+  the last packet's length from the front of the FIFO, then empties the FIFO and clears every flag. Bench
+  (X1 receiving, T1 sending two packets 30 ms apart, 4 Dec): a read 250–400 ms late lost the second packet
+  (its first bytes emptied, its header flag cleared, counted as a receive error); a read 1.5 s late returned
+  the first packet's bytes at the second's length as CRC-good.
+- **Now:** `CustomLR2021::readData` (plain LoRa receive only). `get radio.fifo` counts both outcomes; the
+  write-up is in [companion_cli.md](companion_cli.md) under `get radio.log`. Bench harness: build with
+  `-DRXFIFO_TEST` for `set dbg.rxhold <ms>` (leave finished packets unread that long) and `get dbg.fifo`.
+- **Left:** upstream (`origin/dev`, RadioLib 7.8.1) has the old path: a PR. Two packets that both finish
+  before a read are still lost (only the last one's length is known): the cure is a main loop that isn't
+  held up for a whole packet, i.e. the contacts save (ideas.md). Per-packet RSSI and SNR are the chip's
+  "last packet" values, so they are right for each read as long as reads keep up.
 
 ### 28. Queued packets never age out under duty-cycle limits
 
@@ -442,6 +430,16 @@ These compound, so they are best fixed together.
   MAC byte, so randomised hotspot addresses can't be told apart.
 - **Cost:** the repeater sleeps away from home whenever the car sits still with that network on.
 - **Confirm:** `geo home set` beside a phone hotspot, then `geo scan` elsewhere with the hotspot on.
+
+### 39. Settings saves from the command line leave about 130 bytes of main-loop stack (X1 companion)
+
+- **Where:** not traced. Seen on the X1 USB companion, 4 Dec: `uptime` reported 1352 B of stack free after
+  boot and after receiving, 1104 after `get meter`, and 128 after `meter on` (a command that saves prefs).
+  The build had about 136 B of test code in the command handler, so the real margin is nearer 260 B.
+- **Cost:** a deeper path through the same save (a longer command, a build with a few more locals) overruns
+  the loop stack. The build reboots on a stack overwrite, so it would show as "The run before crashed".
+- **Confirm:** `uptime` after `meter on` on a release build; find the deep frames with the stack-usage
+  output (`-fstack-usage`) for the prefs save and the JSON writer.
 
 ## More costs of the contacts save
 
