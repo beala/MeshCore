@@ -15,7 +15,7 @@ Current and time figures are estimates from datasheets or arithmetic, none measu
 **Origin.** *fork* means the code is only in this fork. *upstream* means the same code is on `origin/dev`.
 
 Numbers are kept when an entry is
-removed, so they stay as they were in the audit (1, 2, 11, 12, 20, 21, 22 and 25 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
+removed, so they stay as they were in the audit (1, 2, 11, 12, 14, 20, 21, 22 and 25 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
 
 ## Fork code, on by default
 
@@ -138,18 +138,6 @@ removed, so they stay as they were in the audit (1, 2, 11, 12, 20, 21, 22 and 25
   (issue 26).
 - **Confirm:** `get flash.wear` before and after a run of logins.
 - **Fix idea:** mark dirty only when an admin entry changed.
-
-### 14. An ACK of zero matches a cleared slot
-
-- **Where:** `examples/companion_radio/MyMesh.cpp:901-911`, `src/helpers/BaseChatMesh.cpp:407-416`.
-  Upstream. Checked.
-- **What happens:** a received ACK clears its table entry to 0 but keeps the contact pointer, and the match
-  loop doesn't skip zeros. ACKs are plain 4-byte packets. A forged ACK of 0 gives the app a "send
-  confirmed", and if it came by flood and the contact has a path, a PATH packet goes out 3 s later.
-- **Trigger:** anyone in range, any time after one real ACK.
-- **Cost:** false "delivered" marks; airtime at every hop of that contact's path.
-- **Confirm:** unit test: after one real ACK, feed an ACK of 0 and check for `sendDirect`.
-- **Fix idea:** skip entries where `ack == 0`.
 
 ### 15. A Bluetooth connection that never pairs blocks the owner's phone
 

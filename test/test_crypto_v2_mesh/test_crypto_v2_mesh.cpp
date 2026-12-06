@@ -128,6 +128,8 @@ public:
 
   void onDiscoveredContact(ContactInfo&, bool, uint8_t, const uint8_t*) override {}
   ContactInfo* processAck(const uint8_t*) override { return nullptr; }
+  bool keepAliveWith(const ContactInfo& c, uint16_t secs) { return startConnection(c, secs); }
+  ContactInfo* connectionAck(const uint8_t* data) { return checkConnectionsAck(data); }
   void onContactPathUpdated(const ContactInfo&) override {}
   void onMessageRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char* text) override { messages.push_back(text); }
   void onCommandDataRecv(const ContactInfo&, mesh::Packet*, uint32_t, const char*) override {}
@@ -514,6 +516,16 @@ static std::vector<uint8_t> raw(const mesh::Packet* p) {
   uint8_t buf[MAX_TRANS_UNIT];
   int n = p->writeTo(buf);
   return std::vector<uint8_t>(buf, buf + n);
+}
+
+// A room connection holds 0 as its expected ACK while no keep-alive is waiting for an answer.
+// An ACK packet is 4 plain bytes anyone can send, so an ACK of zero must not count as the room's answer.
+TEST_F(Pair, AckOfZeroIsNotARoomAnswer) {
+  ContactInfo* room = alice.node.lookupContactByPubKey(bob.node.self_id.pub_key, PUB_KEY_SIZE);
+  ASSERT_NE(nullptr, room);
+  ASSERT_TRUE(alice.node.keepAliveWith(*room, 60));
+  const uint8_t zero[4] = {0, 0, 0, 0};
+  EXPECT_EQ(nullptr, alice.node.connectionAck(zero));
 }
 
 TEST_F(Pair, LegacyFormOfDmIsWhatAV1SenderSends) {

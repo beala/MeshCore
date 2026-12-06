@@ -901,6 +901,7 @@ ContactInfo*  MyMesh::processAck(const uint8_t *data) {
   }
   // see if matches any in a table
   for (int i = 0; i < EXPECTED_ACK_TABLE_SIZE; i++) {
+    if (expected_ack_table[i].ack == 0) continue;   // empty or already answered: an ACK of zero must not match it
     if (memcmp(data, &expected_ack_table[i].ack, 4) == 0) { // got an ACK from recipient
       out_frame[0] = PUSH_CODE_SEND_CONFIRMED;
       memcpy(&out_frame[1], data, 4);

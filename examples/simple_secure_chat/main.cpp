@@ -219,7 +219,7 @@ protected:
   }
 
   ContactInfo* processAck(const uint8_t *data) override {
-    if (memcmp(data, &expected_ack_crc, 4) == 0) {     // got an ACK from recipient
+    if (expected_ack_crc != 0 && memcmp(data, &expected_ack_crc, 4) == 0) {     // got an ACK from recipient
       Serial.printf("   Got ACK! (round trip: %lu millis)\n", (unsigned long)(_ms->getMillis() - last_msg_sent));
       // NOTE: the same ACK can be received multiple times!
       expected_ack_crc = 0;  // reset our expected hash, now that we have received ACK

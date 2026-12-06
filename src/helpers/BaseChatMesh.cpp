@@ -798,7 +798,8 @@ void BaseChatMesh::markConnectionActive(const ContactInfo& contact) {
 
 ContactInfo* BaseChatMesh::checkConnectionsAck(const uint8_t* data) {
   for (int i = 0; i < MAX_CONNECTIONS; i++) {
-    if (connections[i].keep_alive_millis > 0 && memcmp(&connections[i].expected_ack, data, 4) == 0) {
+    // expected_ack is 0 while no keep-alive is waiting for an answer: an ACK of zero must not match it
+    if (connections[i].keep_alive_millis > 0 && connections[i].expected_ack != 0 && memcmp(&connections[i].expected_ack, data, 4) == 0) {
       // yes, got an ack for our keep_alive request!
       connections[i].expected_ack = 0;
       connections[i].last_activity = getRTCClock()->getCurrentTime();
