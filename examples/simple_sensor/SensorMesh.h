@@ -22,6 +22,7 @@
 #include <helpers/CommonCLI.h>
 #include <helpers/StatsFormatHelper.h>
 #include <helpers/ClientACL.h>
+#include <helpers/ClockStore.h>
 #include <helpers/ReplyEchoGuard.h>
 #include <helpers/RegionMap.h>
 #include <RTClib.h>
@@ -143,6 +144,7 @@ private:
   unsigned long next_local_advert, next_flood_advert;
   NodePrefs _prefs;
   ClientACL  acl;
+  ClockStore _clock_store;   // the clock saved to flash now and then
   ReplyEchoGuard _reply_echo;
   CommonCLI _cli;
   uint8_t reply_data[MAX_PACKET_PAYLOAD];

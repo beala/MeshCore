@@ -869,6 +869,7 @@ SensorMesh::SensorMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::Millise
 void SensorMesh::begin(FILESYSTEM* fs) {
   mesh::Mesh::begin();
   _fs = fs;
+  _clock_store.begin(_fs, *getRTCClock());   // before anything reads the clock
   // load persisted prefs
   _cli.loadPrefs(_fs);
 
@@ -1040,6 +1041,7 @@ bool  SensorMesh::getGPS(uint8_t channel, float& lat, float& lon, float& alt) {
 }
 
 void SensorMesh::loop() {
+  _clock_store.loop();
   mesh::Mesh::loop();
 
   if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {

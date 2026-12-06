@@ -711,6 +711,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
 void MyMesh::begin(FILESYSTEM *fs) {
   mesh::Mesh::begin();
   _fs = fs;
+  _clock_store.begin(_fs, *getRTCClock());   // before anything reads the clock
   // load persisted prefs
   _cli.loadPrefs(_fs);
 
@@ -1011,6 +1012,7 @@ bool MyMesh::saveFilter(ClientInfo* client) {
 }
 
 void MyMesh::loop() {
+  _clock_store.loop();
   mesh::Mesh::loop();
 
   if (millisHasNowPassed(next_push) && acl.getNumClients() > 0) {

@@ -1,6 +1,9 @@
 #if defined(NRF52_PLATFORM)
 #include "NRF52Board.h"
 #include <helpers/TickMillis.h>
+#include <helpers/KeptRam.h>
+#include <errno.h>
+#include <sys/types.h>
 #include <target.h>
 
 #include <bluefruit.h>
@@ -37,6 +40,17 @@ static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   #define MILLIS_TICK_OFFSET  0u
 #endif
 
+// The heap stops short of the RAM kept through a reset (KeptRam.h). The core's _sbrk() lets it grow
+// all the way to the main stack; -Wl,--wrap=_sbrk in nrf52_base puts this in front of it.
+extern "C" caddr_t __real__sbrk(int incr);
+extern "C" caddr_t __wrap__sbrk(int incr) {
+  if (incr > 0 && (char*)__real__sbrk(0) + incr > keptram::base()) {
+    errno = ENOMEM;
+    return (caddr_t)-1;
+  }
+  return __real__sbrk(incr);
+}
+
 extern "C" uint32_t __real_millis(void);   // the core's, unused but for the build check in begin()
 
 extern "C" uint32_t __wrap_millis(void) {
@@ -59,6 +73,7 @@ void NRF52Board::begin() {
   // If the linker flag that puts __wrap_millis() in place is ever lost, the firmware would build and
   // quietly use the core's millis() again. This reference fails that build instead.
   (void)__real_millis();
+  (void)__real__sbrk(0);   // the same for the heap's limit (__wrap__sbrk)
 
   #ifdef USE_CC310_HW_CRYPTO
     // CC310 TRNG is higher quality and environment-independent vs radio RSSI noise.
@@ -112,7 +127,7 @@ __attribute__((noreturn)) void __stack_chk_fail(void) {
 
 // Hard faults and hangs. Both used to freeze a radio for good: the default fault handler spins
 // forever, so the board neither runs nor reboots, and USB goes with it. Instead, note where the CPU
-// was in RAM that startup doesn't clear (.noinit), reboot, and report it in the next "uptime".
+// was in RAM that a reset leaves alone (KeptRam.h), reboot, and report it in the next "uptime".
 // Turn the PC into a source line with: arm-none-eabi-addr2line -e firmware.elf 0x<pc>
 #define CRASH_MAGIC      0x43525348u   // "CRSH"
 #define CRASH_HARD_FAULT 1
@@ -122,7 +137,7 @@ struct CrashRecord {
   uint32_t magic, kind, pc, lr, cfsr;
   char task[8];
 };
-static CrashRecord crash_rec __attribute__((noinit));   // survives the reset
+#define crash_rec KEPT_RAM(CrashRecord, CRASH)           // survives the reset
 static CrashRecord last_crash;                          // what the run before left
 static void __attribute__((constructor(101))) nrf52_fault_capture() {
   if (crash_rec.magic == CRASH_MAGIC) last_crash = crash_rec;

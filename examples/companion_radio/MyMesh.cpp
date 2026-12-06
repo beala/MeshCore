@@ -1,6 +1,7 @@
 #include <helpers/FlashWear.h>
 #include "MyMesh.h"
 #include <helpers/ConsoleName.h>
+#include <helpers/KeptRam.h>
 #include <AesSiv.h>
 #include <helpers/EntropyPool.h>
 
@@ -419,7 +420,8 @@ bool MyMesh::handleCloneCommand(const char* command, char* reply) {
 // without this the radio would run it again, and again (a boot loop)
 #define REBOOT_TS_MAGIC  0x52425453u   // "RBTS"
 #if defined(NRF52_PLATFORM)
-static uint32_t reboot_ts[2] __attribute__((noinit));   // magic, timestamp: RAM startup doesn't clear
+typedef uint32_t RebootTs[2];
+#define reboot_ts KEPT_RAM(RebootTs, REBOOT_TS)             // magic, timestamp: RAM a reset leaves alone
 #elif defined(ESP32)
 static RTC_NOINIT_ATTR uint32_t reboot_ts[2];
 #else
@@ -1448,6 +1450,7 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
 
 void MyMesh::begin() {
   BaseChatMesh::begin();
+  _clock_store.begin(_store->getPrimaryFS(), *getRTCClock());   // before anything reads the clock
 
   if (!_store->loadMainIdentity(self_id)) {
     self_id = radio_new_identity(); // create new random identity
@@ -1539,7 +1542,6 @@ void MyMesh::begin() {
 
   resetContacts();
   _store->loadContacts(this);
-  bootstrapRTCfromContacts();
   addChannel("Public", PUBLIC_GROUP_PSK); // pre-configure public channel
   _store->loadChannels(this);
   _store->loadCryptoPolicies(crypto_policies, _crypto_seq);
@@ -2898,6 +2900,15 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     }
   }
 #endif
+  if (strcmp(command, "clkreboot") == 0) {
+    // Forget the time and restart, for a clock that was set too far ahead: nothing else moves it back,
+    // and it is kept through a restart and saved to flash. Setting it to before 2026 drops both copies.
+    getRTCClock()->setCurrentTime(1715770351);   // 15 May 2024, as on a repeater
+    _reboot_pending = true;
+    _reboot_at = futureMillis(REBOOT_DELAY_MS);
+    strcpy(reply, "OK, clock cleared, restarting");
+    return true;
+  }
   if (strcmp(command, "reboot") == 0) {
     // not at once: the reply, and in a chat the app's "delivered", must get out first, or the
     // app sends the command again after the restart (checkReboot)
@@ -3832,6 +3843,7 @@ void MyMesh::checkSerialInterface() {
 }
 
 void MyMesh::loop() {
+  _clock_store.loop();
   if (_xfer_on) {        // copying this radio: the clone link has the radio to itself
     cloneLoop();
   } else {

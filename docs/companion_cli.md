@@ -23,6 +23,17 @@ Since version 1.18 meshcore companion radio firmware has a CLI interface, which 
 
 ---
 
+### Clear the clock and reboot
+**Usage:**
+- `clkreboot`
+
+**Note:** For a clock that was set too far ahead. The app can only move the clock forward, and the clock is
+kept through a restart (nRF52) and saved to flash every 6 hours (`/clktime`), so a wrong time would
+otherwise stay. This forgets both copies and restarts with the clock unset (May 2024) until the app, GPS or
+another source sets it.
+
+---
+
 ### Power-off the node
 **Usage:**
 - `poweroff`, or

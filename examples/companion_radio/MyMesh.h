@@ -1,5 +1,6 @@
 #pragma once
 
+#include <helpers/ClockStore.h>
 #include <Arduino.h>
 #include <Mesh.h>
 
@@ -290,6 +291,7 @@ private:
   void saveContacts();
 
   DataStore* _store;
+  ClockStore _clock_store;       // the clock saved to flash now and then
   NodePrefs _prefs;
   CryptoPolicyTable crypto_policies;
   uint32_t _crypto_seq = 0;      // seq of the policy file loaded / last saved

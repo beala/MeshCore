@@ -27,6 +27,7 @@
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/ArduinoHelpers.h>
 #include <helpers/ClientACL.h>
+#include <helpers/ClockStore.h>
 #include <helpers/ReplyEchoGuard.h>
 #include <helpers/CommonCLI.h>
 #include <helpers/IdentityStore.h>
@@ -90,6 +91,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   bool _logging;
   NodePrefs _prefs;
   ClientACL  acl;
+  ClockStore _clock_store;   // the clock saved to flash now and then
   ReplyEchoGuard _reply_echo;
   CommonCLI _cli;
   uint8_t reply_data[MAX_PACKET_PAYLOAD];

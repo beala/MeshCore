@@ -92,7 +92,6 @@ protected:
     memset((void*) connections, 0, sizeof(connections));
   }
 
-  void bootstrapRTCfromContacts();
 
   void resetContacts() {
     memset((void*) contacts, 0, sizeof(contacts[0])*MAX_ANON_CONTACTS);   // set all to have type = ADV_TYPE_NONE(0)

@@ -15,7 +15,7 @@ Current and time figures are estimates from datasheets or arithmetic, none measu
 **Origin.** *fork* means the code is only in this fork. *upstream* means the same code is on `origin/dev`.
 
 Numbers are kept when an entry is
-removed, so they stay as they were in the audit (1, 2, 11, 12, 20 and 25 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
+removed, so they stay as they were in the audit (1, 2, 11, 12, 20, 21, 22 and 25 are fixed; 19 and 27 are fixed here, with what is left written in their entries).
 
 ## Fork code, on by default
 
@@ -215,28 +215,6 @@ These compound, so they are best fixed together.
   replaced at link time. Code that times with it across the tick wrap sees one wrong interval (14 uses in
   `src` and `examples`; not gone through). `delay()` and FreeRTOS timers count ticks and were never wrong.
 
-### 21. Every companion boot sets the clock to the newest contact change
-
-- **Where:** `src/helpers/BaseChatMesh.cpp:61-70` (`bootstrapRTCfromContacts`), called from
-  `examples/companion_radio/MyMesh.cpp:1542`. Upstream. Checked.
-- **What happens:** it sets the time to the newest `lastmod + 1` without checking whether the clock is
-  already later. That overwrites the time an ESP32 keeps across resets and the time in an RTC chip. It
-  works the other way too: one `lastmod` in the future pushes the clock ahead on every boot.
-- **Cost:** wrong timestamps until the app connects; the radio's own adverts dropped as replays if it
-  advertised after the last contact change.
-- **Confirm:** on an ESP32 companion compare `clock` before and after `reboot` with the app away.
-- **Fix idea:** only move the clock forward.
-
-### 22. A reset puts the clock back to May 2024 on nRF52 builds without clock correction
-
-- **Where:** `src/helpers/ArduinoHelpers.h:14`; the pieces that would fix it (`ClockCal.cpp:290` TimeKeep,
-  `CustomLR2021Wrapper.h:551`) only run in CLOCK_CAL builds. Upstream; the fork's crash, hang and
-  stack-overwrite reboots make resets more common. Traced.
-- **Cost:** a repeater's adverts are dropped by every node that heard it before, until someone sets the
-  clock.
-- **Confirm:** `reboot` a XIAO SX1262 repeater, then `clock`.
-- **Fix idea:** keep TimeKeep in `.noinit` on every nRF52 build.
-
 ### 23. Clock-correction repeaters stamp their boot advert May 2024
 
 - **Where:** `examples/simple_repeater/main.cpp:135-137`, `src/Mesh.cpp:36` and `:631`,
@@ -244,6 +222,9 @@ These compound, so they are best fixed together.
 - **What happens:** the clock is restored on the first loop pass, but `setup()` has already built the boot
   advert. After a power cut the clock restarts at the last 6-hourly save, so adverts are also dropped for
   up to 6 h. The "save once a day" idea in `docs/ideas.md` would stretch that to 24 h.
+- **Not in other builds:** without CLOCK_CAL the clock is restored in the app's `begin()` (`ClockStore`,
+  and the RAM copy in the clock's constructor), before the boot advert is built. They share the "up to
+  6 h behind after a power cut" part.
 - **Confirm:** reset a CLOCK_CAL repeater and read its boot advert's timestamp on another radio.
 - **Fix idea:** restore the clock before the boot advert; step restored time forward past the last advert.
 

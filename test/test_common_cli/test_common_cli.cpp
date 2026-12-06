@@ -9,6 +9,7 @@
 #include <helpers/StatsFormatHelper.h>
 #include <helpers/TelemDeltas.h>
 #include <helpers/ClientACL.h>
+#include <helpers/ClockStore.h>
 
 
 namespace {
@@ -324,4 +325,88 @@ TEST_F(Stamps, PowerCutBeforeTheRenameStillLoads) {
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+// ---- the clock saved to flash now and then (ClockStore) ----
+
+class StoreClock : public mesh::RTCClock {   // counts time itself, like a board with no clock chip
+public:
+  uint32_t t = 1715770351;   // May 2024: never set
+  bool chip = false;
+  uint32_t getCurrentTime() override { return t; }
+  void setCurrentTime(uint32_t time) override { t = time; if (clockcal::onClockSet) clockcal::onClockSet(time); }
+  bool getTimeMs(int64_t* ms) override { *ms = (int64_t)t * 1000; return !chip; }
+};
+static const uint32_t CS_T = 1796224000;
+
+TEST(ClockStoreTest, APowerCutComesBackAtTheSavedTime) {
+  fs::FS fs;
+  { StoreClock rtc; ClockStore st;
+    st.begin(&fs, rtc);
+    st.loop();
+    EXPECT_FALSE(fs.exists("/clktime"));      // never set: nothing saved
+    rtc.setCurrentTime(CS_T);                 // the app connects
+    st.loop();
+    EXPECT_TRUE(fs.exists("/clktime"));
+    EXPECT_FALSE(fs.exists("/clktime.new"));
+    rtc.t += 7 * 3600; st.loop();             // saved again at 6 h
+    rtc.t += 2 * 3600; st.loop(); }           // not at 2 h more
+  StoreClock rtc; ClockStore st;               // power cut: the clock starts from nothing
+  st.begin(&fs, rtc);
+  EXPECT_EQ(CS_T + 7 * 3600, rtc.getCurrentTime());
+}
+
+TEST(ClockStoreTest, WritesOnlyEverySixHours) {
+  fs::FS fs; StoreClock rtc; ClockStore st;
+  st.begin(&fs, rtc);
+  rtc.setCurrentTime(CS_T); st.loop();
+  for (int i = 0; i < 5; i++) {
+    fs.remove("/clktime");                    // so that a write would show
+    rtc.t += 3600; st.loop();
+    EXPECT_FALSE(fs.exists("/clktime"));
+  }
+  rtc.t += 3600; st.loop();
+  EXPECT_TRUE(fs.exists("/clktime"));
+}
+
+TEST(ClockStoreTest, NeverMovesTheClockBack) {
+  fs::FS fs;
+  { StoreClock rtc; ClockStore st; st.begin(&fs, rtc); rtc.setCurrentTime(CS_T); st.loop(); }
+  StoreClock rtc; ClockStore st;
+  rtc.t = CS_T + 500;                         // carried through a reboot in RAM: later than the file
+  st.begin(&fs, rtc);
+  EXPECT_EQ(CS_T + 500, rtc.getCurrentTime());
+  fs.remove("/clktime"); st.loop();
+  EXPECT_FALSE(fs.exists("/clktime"));        // and a reboot doesn't cost a write
+}
+
+TEST(ClockStoreTest, ClkrebootForgetsTheSavedTime) {
+  fs::FS fs;
+  { StoreClock rtc; ClockStore st; st.begin(&fs, rtc);
+    rtc.setCurrentTime(CS_T + 400 * 86400); st.loop();   // a wrong time, a year ahead
+    ASSERT_TRUE(fs.exists("/clktime"));
+    rtc.setCurrentTime(1715770351); st.loop();           // what clkreboot does
+    EXPECT_FALSE(fs.exists("/clktime")); }
+  StoreClock rtc; ClockStore st;
+  st.begin(&fs, rtc);
+  EXPECT_EQ(1715770351u, rtc.getCurrentTime());
+}
+
+TEST(ClockStoreTest, LeavesAClockChipAlone) {
+  fs::FS fs;
+  { StoreClock rtc; ClockStore st; st.begin(&fs, rtc); rtc.setCurrentTime(CS_T + 86400); st.loop(); }
+  StoreClock rtc; rtc.chip = true; rtc.t = CS_T; ClockStore st;
+  st.begin(&fs, rtc);
+  EXPECT_EQ(CS_T, rtc.getCurrentTime());      // the chip's time stands, though the file is later
+  fs.remove("/clktime");
+  rtc.t += 86400; st.loop();
+  EXPECT_FALSE(fs.exists("/clktime"));
+}
+
+TEST(ClockStoreTest, ADamagedFileIsIgnored) {
+  fs::FS fs;
+  { fs::File f = fs.open("/clktime", "w", true); uint32_t v[2] = { 0x12345678, CS_T }; f.write((const uint8_t*)v, 8); f.close(); }
+  StoreClock rtc; ClockStore st;
+  st.begin(&fs, rtc);
+  EXPECT_EQ(1715770351u, rtc.getCurrentTime());
 }

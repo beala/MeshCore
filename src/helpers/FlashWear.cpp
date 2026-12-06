@@ -2,6 +2,7 @@
 
 #if defined(NRF52_PLATFORM)
 #include <Arduino.h>
+#include "KeptRam.h"
 #include <Adafruit_LittleFS.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,7 +10,7 @@
 namespace flashwear {
 
 static const uint32_t MAGIC = 0x46575231;   // "FWR1"
-static Stats stats __attribute__((noinit));  // a reset leaves it as it was
+#define stats KEPT_RAM(Stats, FLASH_WEAR)   // a reset leaves it as it was
 static Tracker tracker(&stats);
 
 struct Hooked {

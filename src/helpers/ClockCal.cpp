@@ -1,3 +1,4 @@
+#include "KeptRam.h"
 #include "ClockCal.h"
 #include <string.h>
 #include <math.h>
@@ -287,11 +288,11 @@ int64_t flexClockAhead(int64_t unix_us, uint8_t cycle, uint8_t frame, int ahead_
 void (*onClockSet)(uint32_t unix_s) = 0;
 
 #if defined(NRF52_PLATFORM)
-static TimeKeep time_keep __attribute__((noinit));
+TimeKeep& timeKeep() { return KEPT_RAM(TimeKeep, TIME); }
 #else
 static TimeKeep time_keep;
-#endif
 TimeKeep& timeKeep() { return time_keep; }
+#endif
 
 int64_t flexFrameMove(uint8_t state, int64_t ahead_us, bool* refused) {
   const int64_t HOUR = 3600000000LL;

@@ -396,6 +396,62 @@ TEST(TimeKeep, GoodOnlyAsWritten) {
   EXPECT_FALSE(k.good());
 }
 
+// ---- the clock kept through a reset (a new clock object stands in for the restart) ----
+static const uint32_t T_SET = 1796224000;
+static void tickFor(VolatileRTCClock& c, uint32_t ms) {
+  for (uint32_t t = 0; t < ms; t += 100) { g_mock_millis += 100; c.tick(); }
+}
+
+TEST(ClockKeep, AResetKeepsTheTime) {
+  timeKeep().clear();
+  { VolatileRTCClock c(true);
+    EXPECT_LT(c.getCurrentTime(), TIME_MIN_SANE);       // never set: May 2024
+    c.setCurrentTime(T_SET);
+    tickFor(c, 90000); }
+  VolatileRTCClock after(true);
+  EXPECT_EQ(T_SET + 90, after.getCurrentTime());
+  tickFor(after, 5000);
+  EXPECT_EQ(T_SET + 95, after.getCurrentTime());
+}
+
+TEST(ClockKeep, AClockNeverSetIsNotKept) {
+  timeKeep().clear();
+  { VolatileRTCClock c(true); tickFor(c, 90000); }
+  EXPECT_FALSE(timeKeep().good());
+  VolatileRTCClock after(true);
+  EXPECT_LT(after.getCurrentTime(), TIME_MIN_SANE);
+}
+
+// clkreboot sets the clock to May 2024 and restarts: the copy has to go too, or it would come straight back
+TEST(ClockKeep, SettingItToNothingForgetsIt) {
+  timeKeep().clear();
+  { VolatileRTCClock c(true);
+    c.setCurrentTime(T_SET + 86400 * 400);              // a wrong time, a year ahead
+    tickFor(c, 5000);
+    c.setCurrentTime(1715770351); }                     // what clkreboot does
+  EXPECT_FALSE(timeKeep().good());
+  VolatileRTCClock after(true);
+  EXPECT_EQ(1715770351u, after.getCurrentTime());
+}
+
+TEST(ClockKeep, ADamagedCopyIsNotUsed) {
+  timeKeep().clear();
+  { VolatileRTCClock c(true); c.setCurrentTime(T_SET); tickFor(c, 1000); }
+  timeKeep().unix_s += 3600;                            // RAM changed under it (a power dip)
+  VolatileRTCClock after(true);
+  EXPECT_LT(after.getCurrentTime(), TIME_MIN_SANE);
+}
+
+TEST(ClockKeep, OffLeavesTheCopyAlone) {
+  timeKeep().clear();
+  { VolatileRTCClock c(false); c.setCurrentTime(T_SET); tickFor(c, 1000); }
+  EXPECT_FALSE(timeKeep().good());
+  timeKeep().put(T_SET, TIME_FLOOR);
+  VolatileRTCClock after(false);
+  EXPECT_LT(after.getCurrentTime(), TIME_MIN_SANE);
+  timeKeep().clear();
+}
+
 // the clock moved by adjustMs: forward at once, back by standing still, never reading earlier
 TEST(ClockAdjust, ForwardAtOnceBackByStandingStill) {
   VolatileRTCClock c;

@@ -67,6 +67,15 @@ again by someone else.
 
 **Note:** No reply is sent.
 
+**Note:** On boards without a clock chip, `reboot` no longer puts the clock back to May 2024:
+- nRF52 boards keep the clock through a reboot, a crash or a watchdog reset.
+- The clock is saved to flash (`/clktime`) every 6 hours, and when it is set by more than that. After a
+  power cut it starts from the saved time, so it is behind by up to 6 hours plus the time without power
+  until something sets it.
+
+`clkreboot` clears both, and is the way to undo a clock that was set too far ahead: `time` and
+`clock sync` only move it forward.
+
 ---
 
 ### Sync the clock with the remote device

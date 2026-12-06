@@ -177,7 +177,7 @@ struct TimeKeep {
   bool good() const { return magic == MAGIC && check == sum() && state >= TIME_FLOOR && state <= TIME_SET; }
   uint32_t sum() const { return (magic ^ (unix_s * 2654435761UL) ^ ((uint32_t)state << 24)) + 0x5A5A1234UL; }
 };
-// the one record (on nRF52 in .noinit RAM, which a reset leaves as it was)
+// the one record (on nRF52 in RAM that a reset leaves as it was: KeptRam.h)
 TimeKeep& timeKeep();
 // a clock earlier than this was never set (the firmware is newer): 1 Jan 2026
 static const uint32_t TIME_MIN_SANE = 1767225600UL;
