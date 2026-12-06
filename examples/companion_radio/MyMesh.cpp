@@ -1024,6 +1024,7 @@ void MyMesh::onCLICommandRecv(const ContactInfo &from, mesh::Packet *pkt, uint32
     handleFindRequest(from, sender_timestamp, text, reply);
     return;
   }
+  if (sender_timestamp == 0) return;   // 0 means "typed on the console" to the command handlers: never from the air
   if (from.isRemoteCLIAllowed()) {
     _cli_remote = true;
     if (!handleCommand(text, sender_timestamp, reply)) {

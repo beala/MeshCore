@@ -887,6 +887,9 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       _err_flags |= ERR_EVENT_DIAG1;   // report in next Get Stats
     } else if (_reply_echo.matches(data, 5 + strnlen((const char *)&data[5], len - 5))) {
       MESH_DEBUG_PRINTLN("onPeerDataRecv: text is our own CLI reply");
+    } else if (sender_timestamp == 0) {
+      // 0 means "typed on the USB console" to the command handlers (get prv.key, erase, get acl): never from the air
+      MESH_DEBUG_PRINTLN("onPeerDataRecv: remote command with timestamp 0 refused");
     } else if (sender_timestamp >= client->last_timestamp) { // prevent replay attacks
       bool is_retry = (sender_timestamp == client->last_timestamp);
       client->last_timestamp = sender_timestamp;
