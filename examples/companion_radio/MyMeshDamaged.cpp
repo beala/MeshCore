@@ -341,6 +341,8 @@ void MyMesh::damagedPost(DamagedMsg& m) {
       sender = lost_name;
     }
   }
+  // blocked (docs/blocking.md): not shown, not counted
+  if (blockDamaged(m, sender, rest, sender == lost_name)) return;
   // what fits in the app's frame after its 11-byte header, cut at a character boundary
   int cap = MAX_FRAME_SIZE - 11 + 1;
   int k = m.kind == damaged::KIND_CHANNEL ? snprintf(text, cap, "%s: [%s, %s] %s", sender, m.name, state, rest)

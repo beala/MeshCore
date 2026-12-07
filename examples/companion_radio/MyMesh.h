@@ -32,6 +32,7 @@
 #include <helpers/BaseSerialInterface.h>
 #include <helpers/DamagedRx.h>
 #include <helpers/FreqPrint.h>
+#include <helpers/BlockList.h>
 #include <helpers/meshtastic/MeshtasticRx.h>
 #include <helpers/weather/SensorTracker.h>
 #include <helpers/aircraft/Uat.h>
@@ -96,6 +97,7 @@ struct AdvertPath {
 
 class MyMesh : public BaseChatMesh, public DataStoreHost {
 public:
+  bool blockStateOk() const { return _block.selfCheck() && _block_seen.selfCheck(); }   // for the fuzzers
   MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMeshTables &tables, DataStore& store);
 
   void begin();
@@ -150,6 +152,7 @@ protected:
   void onContactOverwrite(const uint8_t* pub_key) override;
   bool onContactPathRecv(ContactInfo& from, uint8_t* in_path, uint8_t in_path_len, uint8_t* out_path, uint8_t out_path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) override;
   void onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t* path) override;
+  bool isAdvertBlocked(const mesh::Identity& id, const AdvertDataParser& parser, const ContactInfo* existing) override;
   void onContactPathUpdated(const ContactInfo &contact) override;
   ContactInfo* processAck(const uint8_t *data) override;
   void queueMessage(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t sender_timestamp,
@@ -387,6 +390,18 @@ private:
   void runRanging(bool manager, uint32_t addr);
   void setFindStatus(const char* fmt, ...);
 
+  // Blocking: hide channel messages, adverts and direct messages from people the owner blocked
+  // (MyMeshBlock.cpp, docs/blocking.md). The rules are the settings' bytes (_prefs.block_rules).
+  block::List _block{_prefs.block_rules};
+  block::Seen _block_seen;           // names heard lately on channels, for an editor to offer
+  bool _block_save_pending = false;  // rules changed: loop() saves the settings (shallow stack, issue 39)
+  class BlockKnown;                  // the radios this one knows, for key rules
+  void loadBlock();
+  bool handleBlockCommand(const char* command, char* reply, bool& changed);
+  void handleBlockSlash(const ChatRef& from, bool unblock, const char* arg, char* reply);
+  bool blockChannelText(const char* text);
+  bool blockDirect(const ContactInfo& from);
+
   // A Meshtastic channel heard through the LR2021's on-chip scanner, shown in the app as one more,
   // receive-only channel (MyMeshMeshtastic.cpp, docs/meshtastic_channel.md)
   meshtastic::Receiver _mt;
@@ -574,6 +589,7 @@ private:
   bool damagedRead(uint8_t* raw, int len, DamagedMsg& best);
   bool damagedMerge(DamagedMsg& m, const DamagedMsg& in);
   void damagedPost(DamagedMsg& m);
+  bool blockDamaged(const DamagedMsg& m, const char* sender, const char* rest, bool name_lost);   // MyMeshBlock.cpp
   void damagedFinish(DamagedMsg& m);
   bool handleDamagedCommand(const char* command, char* reply);
   bool isAircraftChannel(int idx) const;

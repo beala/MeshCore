@@ -595,6 +595,25 @@ Radio parameters are common to all roles and handled by `CommonRadioPrefs`.
 - Packets that fail their CRC check are read as far as they go, and show in the app as one more receive-only channel, "Damaged", with ▒▒▒▒ for lost text. Shown only: never acked, forwarded or used. Everything about a damaged packet is a guess with a rule behind it: see [How it decides](damaged_packets.md#how-it-decides).
 - Settings are saved. Reconnect the app after `dmg on` so it lists the new channel. Any radio; not one at a time with the listens.
 
+#### Blocking people, names and phrases
+**Usage:**
+- `block user <pattern>`: hide a name, and channel messages mentioning it as @[name]
+- `block name <pattern>`: hide a name only
+- `block msg <pattern>`: hide channel messages whose text (after the name) matches
+- `block key <hex>`: hide the one known radio whose key starts with this; `block key <hex>*`: every key starting with it
+- `block test <text>`: which rule would catch this name, or this "name: message"
+- `unblock <n>`, `unblock all`
+- `get block`, `get block.list [start]`, `get block.seen [start]`, `get block.last`
+- `get block.known [start] [pattern]`: contacts and radios heard lately, with 7 bytes of key, picked by name (`get block.known 1 *bob*`)
+
+**Example reply:** `> 1-3 of 3` then one line per rule: `1 4 user bob*` (number, hits, kind, pattern)
+
+**Notes:**
+- Patterns: `*` any run, `?` one byte, `\*` `\?` `\\` themselves, ASCII letters in either case, whole name or whole text (`*buy crypto*` for a phrase anywhere). At most 31 bytes; 256 bytes and 40 rules in all.
+- Blocked channel messages, adverts and direct messages never reach the app or the screen. They are still forwarded. Favourites are never caught by a name rule in an advert or direct message.
+- In a chat: `/block` and `/unblock` (a channel: by name; a direct message: that contact by key). See [Blocking](blocking.md).
+- Rules are saved in the settings and go along with `clone`.
+
 #### Copy this radio to another
 **Usage:**
 - `clone receive [MHz] [gfsk]`: on the new radio. It shows a 6-digit code and waits 5 minutes.

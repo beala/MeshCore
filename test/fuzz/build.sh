@@ -10,6 +10,7 @@
 #   .pio/fuzz/fuzz_clone -max_len=2000 -max_total_time=60 .pio/fuzz/corpus_clone
 #   .pio/fuzz/fuzz_damaged -max_len=300 -max_total_time=60 .pio/fuzz/corpus_damaged
 #   .pio/fuzz/fuzz_geo -max_len=400 -max_total_time=60 .pio/fuzz/corpus_geo
+#   .pio/fuzz/fuzz_block -dict=test/fuzz/cli.dict -max_len=600 -max_total_time=60 .pio/fuzz/corpus_block
 #   .pio/fuzz/fuzz_companion -dict=test/fuzz/cli.dict -max_len=2000 -max_total_time=60 .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion
 set -e
 cd "$(dirname "$0")/../.."
@@ -87,6 +88,11 @@ clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-reco
   -I src test/fuzz/fuzz_geo.cpp -o .pio/fuzz/fuzz_geo
 echo "built .pio/fuzz/fuzz_geo"
 
+# Blocking: the wildcard matcher, the rule store and its load check, the checks on received texts
+clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+  -I src test/fuzz/fuzz_block.cpp src/helpers/BlockList.cpp -o .pio/fuzz/fuzz_block
+echo "built .pio/fuzz/fuzz_block"
+
 # Copying a radio: the clone transfer and CPace, with the real ChaCha20-Poly1305, SHA-2 and HKDF
 clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize=shift-base -fno-sanitize-recover=all \
   -I src -I $CRYPTO -I lib/ed25519 test/fuzz/fuzz_clone.cpp src/helpers/CloneTransfer.cpp src/helpers/CPace.cpp \
@@ -114,3 +120,11 @@ clang++ -fsanitize=fuzzer $COMPANION_FLAGS test/fuzz/fuzz_companion.cpp $COMPANI
   $CRYPTO/ChaChaPoly.cpp $CRYPTO/ChaCha.cpp $CRYPTO/Poly1305.cpp $CRYPTO/HKDF.cpp $CRYPTO/AuthenticatedCipher.cpp $CRYPTO/Cipher.cpp \
   -o .pio/fuzz/fuzz_companion
 echo "built .pio/fuzz/fuzz_companion"
+
+# Blocking end to end: two companions joined through the radio mock (a pass/fail check, not a fuzzer)
+clang++ -fsanitize=fuzzer-no-link $COMPANION_FLAGS test/fuzz/check_companion_block.cpp $COMPANION_OBJ/*.o .pio/fuzz/obj/*.o \
+  $CRYPTO/AES128.cpp $CRYPTO/AES256.cpp $CRYPTO/AESCommon.cpp $CRYPTO/BlockCipher.cpp $CRYPTO/Crypto.cpp $CRYPTO/Hash.cpp \
+  $CRYPTO/SHA256.cpp $CRYPTO/SHA512.cpp $CRYPTO/Ed25519.cpp $CRYPTO/Curve25519.cpp $CRYPTO/BigNumberUtil.cpp \
+  $CRYPTO/ChaChaPoly.cpp $CRYPTO/ChaCha.cpp $CRYPTO/Poly1305.cpp $CRYPTO/HKDF.cpp $CRYPTO/AuthenticatedCipher.cpp $CRYPTO/Cipher.cpp \
+  -o .pio/fuzz/check_companion_block
+echo "built .pio/fuzz/check_companion_block"

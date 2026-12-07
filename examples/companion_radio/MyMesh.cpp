@@ -675,10 +675,14 @@ void MyMesh::handleSlashCommand(const ChatRef& from, char* cmd, char* reply) {
     if (!getChannel(from.channel_idx, ch)) {
       strcpy(reply, "Error: channel not found");
     } else if (help) {
-      strcpy(reply, "Commands here run on your radio, nothing is sent:\n"
-                    "/crypto: this channel's encryption\n"
-                    "/crypto legacy|v2|v2only: change it\n"
-                    "//text: send text starting with /");
+      // too long for one message, and for reply[]: the first part goes now
+      postToChat(from, "Commands here run on your radio, nothing is sent:\n"
+                       "/crypto: this channel's encryption\n"
+                       "/crypto legacy|v2|v2only: change it\n"
+                       "//text: send text starting with /");
+      strcpy(reply, "/block: names heard here lately\n"
+                    "/block <name>: hide them and @[name] mentions\n"
+                    "/unblock <name>: show them again");
       if (_dbg) strcat(reply, "\n/fill <n>: n test messages here when the app disconnects");
     } else if (strcmp(cmd, "fill") == 0 && !_dbg) {
       strcpy(reply, "Error: /fill is a test command: send \"set dbg on\" in the Radio console first");
@@ -699,6 +703,8 @@ void MyMesh::handleSlashCommand(const ChatRef& from, char* cmd, char* reply) {
         sprintf(reply, "OK - %d test messages go into %s when the app disconnects. Close the app or "
                        "turn off Bluetooth, then reconnect", n, ch.name);
       }
+    } else if (strcmp(cmd, "block") == 0 || strcmp(cmd, "unblock") == 0) {
+      handleBlockSlash(from, cmd[0] == 'u', arg, reply);
     } else if (strcmp(cmd, "crypto") == 0 && *arg == 0) {
       sprintf(reply, "> %s: %s", ch.name, CryptoPolicyTable::name(getCryptoPolicy(ch.channel.secret)));
     } else if (strcmp(cmd, "crypto") == 0) {
@@ -727,7 +733,10 @@ void MyMesh::handleSlashCommand(const ChatRef& from, char* cmd, char* reply) {
     strcpy(reply, "/crypto: encryption with them\n"
                   "/crypto legacy|v2|v2only: change it\n"
                   "/path, /path reset: route to them\n"
+                  "/block, /unblock: hide this contact by key\n"
                   "//text: send text starting with /");
+  } else if (strcmp(cmd, "block") == 0 || strcmp(cmd, "unblock") == 0) {
+    handleBlockSlash(from, cmd[0] == 'u', arg, reply);
   } else if (strcmp(cmd, "range") == 0 && *arg == 0) {
     startFind(c, _prefs.find.ext ? "find range ext" : "find range", reply);
   } else if (strcmp(cmd, "beep") == 0 && (*arg == 0 || strcmp(arg, "stop") == 0)) {
@@ -1006,6 +1015,9 @@ void MyMesh::sendFloodScoped(const mesh::GroupChannel& channel, mesh::Packet* pk
 
 void MyMesh::onMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uint32_t sender_timestamp,
                            const char *text) {
+  // blocked (docs/blocking.md): dropped. BaseChatMesh acknowledges it whatever happens here.
+  // Not in queueMessage(): the radio's own replies to '/' commands in this chat go through that.
+  if (blockDirect(from)) return;
   markConnectionActive(from); // in case this is from a server, and we have a connection
   queueMessage(from, TXT_TYPE_PLAIN, pkt, sender_timestamp, NULL, 0, text);
 }
@@ -1046,6 +1058,7 @@ void MyMesh::onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uin
 
 void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
                                   const char *text) {
+  if (blockChannelText(text)) return;   // blocked (docs/blocking.md); it has been forwarded already
   int i = 0;
   if (app_target_ver >= 3) {
     out_frame[i++] = RESP_CODE_CHANNEL_MSG_RECV_V3;
@@ -1496,6 +1509,7 @@ void MyMesh::begin() {
   // load persisted prefs
   _prefs.led_off = 0xFF;   // marks "not saved yet", see below
   _store->loadPrefs(_prefs);
+  loadBlock();
   if (_prefs.led_off == 0xFF) {
     // a new device, or the first boot of a firmware with this setting: apply this build's defaults
 #ifdef STATUS_LED_DEFAULT_OFF
@@ -3230,6 +3244,11 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
 #endif
 
+  bool block_changed = false;   // block/unblock, get block.* (MyMeshBlock.cpp)
+  if (handleBlockCommand(command, reply, block_changed)) {
+    if (block_changed) _block_save_pending = true;   // saved from loop(), where the stack is shallow (issue 39)
+    return true;
+  }
   if (handleFindCommand(command, reply)) return true;   // find beep/stop/range, get/set find.* (MyMeshFind.cpp)
 
   // find me: beep (and vibrate) so a lost radio can be found, even if the buzzer is turned off
@@ -3866,11 +3885,20 @@ void MyMesh::loop() {
     if (!_crypto_lost) saveCryptoPolicies();
   }
 
+  if (_block_save_pending) {   // blocking rules changed by a command: saved here, not deep in its handler
+    _block_save_pending = false;
+    savePrefs();
+  }
+
   if (_cli_rescue) {
     checkCLIRescueCmd();
   } else {
     checkSerialInterface();
     checkConsole();
+    if (_block_save_pending) {   // a block command just now, then a reboot: save before it
+      _block_save_pending = false;
+      savePrefs();
+    }
     checkReboot();
 #if defined(ENABLE_WIFI_INTERFACE) && defined(RP2040_PLATFORM) && !defined(ENABLE_USB_INTERFACE)
     // RP2040 WiFi builds are headless and have no way into the rescue CLI (that needs a

@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 
 // Mock Stream class for the CLI tests (test/mocks/Stream.h plus println)
 // Provides minimal interface needed by Utils.h
@@ -33,14 +34,27 @@ public:
         return write((const uint8_t *) buffer, size);
     }
 
-    virtual size_t print(unsigned char b, int r = DEC) { return 0; }
-    virtual size_t print(int v, int r = DEC) { return 0; }
-    virtual size_t print(unsigned int v, int r = DEC) { return 0; }
-    virtual size_t print(long v, int r = DEC) { return 0; }
-    virtual size_t print(unsigned long v, int r = DEC) { return 0; }
-    virtual size_t print(long long v, int r = DEC) { return 0; }
-    virtual size_t print(unsigned long long v, int r = DEC) { return 0; }
-    virtual size_t print(double v, int p = 2) { return 0; }
+    // numbers as Arduino's Print writes them (a settings file written here must read back)
+    size_t printNum(long long v, bool is_signed, int r) {
+        char buf[72];
+        int n;
+        if (r == 16) n = snprintf(buf, sizeof(buf), "%llX", (unsigned long long) v);
+        else if (is_signed) n = snprintf(buf, sizeof(buf), "%lld", v);
+        else n = snprintf(buf, sizeof(buf), "%llu", (unsigned long long) v);
+        return write((const uint8_t *) buf, n);
+    }
+    virtual size_t print(unsigned char b, int r = DEC) { return printNum(b, false, r); }
+    virtual size_t print(int v, int r = DEC) { return printNum(v, true, r); }
+    virtual size_t print(unsigned int v, int r = DEC) { return printNum(v, false, r); }
+    virtual size_t print(long v, int r = DEC) { return printNum(v, true, r); }
+    virtual size_t print(unsigned long v, int r = DEC) { return printNum((long long) v, false, r); }
+    virtual size_t print(long long v, int r = DEC) { return printNum(v, true, r); }
+    virtual size_t print(unsigned long long v, int r = DEC) { return printNum((long long) v, false, r); }
+    virtual size_t print(double v, int p = 2) {
+        char buf[64];
+        int n = snprintf(buf, sizeof(buf), "%.*f", p, v);
+        return write((const uint8_t *) buf, n);
+    }
 
     size_t print(char c) { return write(c); }
     size_t print(const char* str) { return write(str); }

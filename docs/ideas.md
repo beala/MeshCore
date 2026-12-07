@@ -4,11 +4,6 @@ Things worth doing that aren't being done yet. Each entry says what the problem 
 the options with what they cost, and where to start, so it can be picked up cold. Newest first. When one
 is built, move its write-up to that feature's doc and delete it here.
 
-## Blocking names, keys and phrases on a companion (Dec 2026)
-
-Designed and the open questions answered, not built. The whole plan is in
-[blocking_plan.md](blocking_plan.md).
-
 ## Companions wear out their flash saving contacts (Dec 2026)
 
 **The problem.** A companion rewrites its whole contacts file a few seconds after every advert it hears

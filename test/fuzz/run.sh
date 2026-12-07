@@ -11,11 +11,14 @@ SECONDS_EACH=${1:-60}
 test/fuzz/build.sh
 mkdir -p .pio/fuzz/findings .pio/fuzz/corpus_cli .pio/fuzz/corpus_mesh .pio/fuzz/seeds_mesh \
   .pio/fuzz/corpus_meshtastic .pio/fuzz/seeds_meshtastic \
-  .pio/fuzz/corpus_wxsensor .pio/fuzz/corpus_uat .pio/fuzz/corpus_fisb .pio/fuzz/corpus_meters .pio/fuzz/corpus_clone .pio/fuzz/corpus_damaged .pio/fuzz/corpus_geo \
+  .pio/fuzz/corpus_wxsensor .pio/fuzz/corpus_uat .pio/fuzz/corpus_fisb .pio/fuzz/corpus_meters .pio/fuzz/corpus_clone .pio/fuzz/corpus_damaged .pio/fuzz/corpus_geo .pio/fuzz/corpus_block \
   .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion
 FUZZ_WRITE_SEEDS=.pio/fuzz/seeds_mesh .pio/fuzz/fuzz_mesh
 FUZZ_WRITE_SEEDS=.pio/fuzz/seeds_meshtastic .pio/fuzz/fuzz_meshtastic
 FUZZ_WRITE_SEEDS=.pio/fuzz/seeds_companion .pio/fuzz/fuzz_companion
+.pio/fuzz/check_companion_block > .pio/fuzz/check_companion_block.log 2>&1 || {
+  cat .pio/fuzz/check_companion_block.log; echo "check_companion_block failed"; exit 1; }
+echo "check_companion_block: $(tail -1 .pio/fuzz/check_companion_block.log)"
 
 # Several at a time, one per CPU core (FUZZ_JOBS to change), each for the full SECONDS_EACH
 JOBS=${FUZZ_JOBS:-$(nproc)}
@@ -48,6 +51,7 @@ run meters -max_len=64 .pio/fuzz/corpus_meters
 run clone -max_len=2000 .pio/fuzz/corpus_clone
 run damaged -max_len=300 .pio/fuzz/corpus_damaged test/fuzz/regress/damaged   # inputs that found bugs: replayed first
 run geo -max_len=400 .pio/fuzz/corpus_geo
+run block -dict=test/fuzz/cli.dict -max_len=600 .pio/fuzz/corpus_block
 run companion -dict=test/fuzz/cli.dict -max_len=2000 -timeout=10 .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion
 wait
 

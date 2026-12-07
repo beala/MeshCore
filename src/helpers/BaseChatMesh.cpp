@@ -128,6 +128,9 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
     }
   }
 
+  // blocked (docs/blocking.md): before anything is added, updated, saved or told to the app
+  if (isAdvertBlocked(id, parser, from)) return;
+
   // save a copy of raw advert packet (to support "Share..." function)
   int plen;
   {

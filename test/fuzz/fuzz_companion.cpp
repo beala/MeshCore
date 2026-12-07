@@ -104,6 +104,10 @@ void checkState(HostMesh& m) {
   checkString("prefs.node_name", p->node_name, sizeof(p->node_name));
   checkString("prefs.ble_name", p->ble_name, sizeof(p->ble_name));
   checkString("prefs.default_scope_name", p->default_scope_name, sizeof(p->default_scope_name));
+  if (!m.blockStateOk()) {   // the blocking rules (in the prefs), the last-blocked name, the recent senders
+    fprintf(stderr, "blocking state is inconsistent\n");
+    abort();
+  }
   int n = m.getNumContacts();
   for (int i = 0; i < n; i++) {
     ContactInfo c;
@@ -277,6 +281,15 @@ void writeSeeds(const char* dir) {
                            "mt on", "set mt.freq 907.5", "wx on", "dmg on", "find me", "clone status", "get acl" }) {
     save({ bytes({ CMD_RUN_CLI_COMMAND }, cmd) });
   }
+  // blocking: rules of each kind, the lists, and /block typed in a channel and in a DM
+  save({ bytes({ CMD_RUN_CLI_COMMAND }, "block user bob*"), bytes({ CMD_RUN_CLI_COMMAND }, "block msg *spam*"),
+         bytes({ CMD_RUN_CLI_COMMAND }, "block key 00010203040506"), bytes({ CMD_RUN_CLI_COMMAND }, "block key 00*"),
+         bytes({ CMD_RUN_CLI_COMMAND }, "get block.list"), bytes({ CMD_RUN_CLI_COMMAND }, "block test bob: hi"),
+         bytes({ CMD_RUN_CLI_COMMAND }, "unblock 1"), bytes({ CMD_RUN_CLI_COMMAND }, "get block.last") });
+  save({ bytes({ CMD_RUN_CLI_COMMAND }, "set dbg on"), bytes({ CMD_SEND_CHANNEL_TXT_MSG, 0, 0, 1, 2, 3, 3 }, "/help") });
+  save({ bytes({ CMD_SEND_CHANNEL_TXT_MSG, 0, 0, 1, 2, 3, 4 }, "/block bob"),
+         bytes({ CMD_SEND_CHANNEL_TXT_MSG, 0, 0, 1, 2, 3, 5 }, "/block") });
+  save({ contact, withKey({ CMD_SEND_TXT_MSG, TXT_TYPE_PLAIN, 0, 1, 2, 3, 4 }, 6, "/block") });
   fprintf(stderr, "wrote %d seeds to %s\n", n, dir);
 }
 

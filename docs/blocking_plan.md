@@ -1,9 +1,12 @@
 # Blocking: plan
 
-A plan, not a feature yet: nothing here is built. Written 6 Dec 2026 so the work can be picked up cold,
-by someone who was not in the conversation. Every design question is answered (see "Decisions made");
+**Built 6 Dec 2026** (uncommitted; see "Where things stand" under "Building it"). The feature's doc is
+[blocking.md](blocking.md). This file keeps the plan as written, then the decisions made while building it
+("Decisions made while building") and what was tested and measured ("Results"). The plan text below was
+written before the code; where they differ, the decisions and the code win.
+
+Written 6 Dec 2026 so the work could be picked up cold, by someone who was not in the conversation.
 "Building it" at the end says what to write, in what order, and how to check it.
-When it is built, turn this into the feature's doc (`blocking.md`) and delete the plan parts.
 
 ## What it is
 
@@ -224,7 +227,7 @@ layout:
   cap the count too (40).
 - Saved: the same packed bytes, in the settings. Written only when a rule is added or removed. Hit counts
   and the recent list are RAM only and start again at a restart.
-- Flash for the code: 2 to 3 KB is a guess. The tightest published build (AB Labs WisBlock NiceRF
+- Flash for the code: 2 to 3 KB was the guess; built, it is about 12 KB (see Results). The tightest published build (AB Labs WisBlock NiceRF
   companion) had 44 KB free on 3 Dec.
 - RAM on the X1 Bluetooth companion, 6 Dec: 183.7 KB of 232 KB fixed, 49.6 KB left for the heap.
 
@@ -334,10 +337,17 @@ MeshCore app reads. That is why the radio keeps the recent-sender list.
 
 ## Building it
 
-**Where things stand (6 Dec 2026).** No code exists. This file and two sections of [ideas.md](ideas.md)
-(a pointer to this plan, and "RAM held by features that aren't running") were written the same day, along with
-a new entry 40 in [issues.md](issues.md). All three were left uncommitted: the owner had not said to
-commit. Ask before committing or pushing; a push to `beala/main` builds a release. Work on `beala/main`.
+**Where things stand (6 Dec 2026, evening).** Steps 1 to 5 are done, including the site editor, and
+nothing is committed in either repo: the plan says to ask first, and a push to `beala/main` builds a release.
+In MeshCore: `src/helpers/BlockList.*`, `examples/companion_radio/MyMeshBlock.cpp`, the hooks, the settings
+field, `test/test_block`, `test/fuzz/fuzz_block.cpp`, `test/fuzz/check_companion_block.cpp`, `docs/blocking.md`,
+a section in `docs/companion_cli.md`, and this file. The pointer to this plan in [ideas.md](ideas.md) was
+removed (built ideas leave that file). In fluxcore-site (`~/workspace/fluxcore-flasher`): the Blocking tab in
+`flasher/app/` and a Blocking section in `flasher/docs/index.html`. See "Decisions made while building" and
+"Results" below for what changed from the plan and what was and wasn't tested.
+
+**Was (morning, 6 Dec):** no code existed. This file and two sections of [ideas.md](ideas.md) were written the
+same day, along with a new entry 40 in [issues.md](issues.md).
 
 **Step 1: the matcher and rule store, with no firmware around them.**
 
@@ -391,3 +401,120 @@ commit. Ask before committing or pushing; a push to `beala/main` builds a releas
   (issue 39).
 
 **Step 5: docs,** as under "Docs to write when built". Then the site editor, in the fluxcore-site repo.
+
+## Decisions made while building (6 Dec 2026)
+
+Questions the plan left open, settled while writing the code (with the advisor where it mattered).
+
+1. **The saved form in the settings.** A `block` section with `n` (rule count), `u` (bytes used) and the 256
+   bytes as eight hex keys `r0`..`r7` of 32 bytes. The settings reader holds at most 127 characters of a value
+   and refuses hex of the wrong length, so one 256-byte value can't work. Keys that are all zero aren't
+   written, and with no rules the whole section is left out. The load check compares the walk with `n` and
+   `u`, which catches a key missing from the middle (its rules would otherwise read as zeros). The packed
+   format inside is the plan's, unchanged.
+2. **Read over live settings.** `DataStore::loadPrefs` clears the rules before reading, because a clone copy
+   reads a new settings file over the ones in use: keys missing from the new file must not leave old rules.
+   `loadBlock()` runs the load check after every settings read (at start and after a clone copy).
+3. **Saving.** A `block`/`unblock` command (console or `/` in a chat) doesn't save in its handler. It marks the
+   rules changed and `MyMesh::loop()` saves the settings on its next pass, where the stack is shallow
+   (issue 39). Measured on the T1: an ordinary settings save (`set tx 22`) leaves 288 to 304 B of loop
+   stack; `block name zz` and `unblock 3` leave 616 B. The deepest paths together (long list pages, a several-radios
+   `block key` reply, `/help` and `/block` typed in a channel, and their saves) left 584 B.
+4. **`block test` on text with no `": "`:** tried as a name first (name and user rules), then msg rules on the
+   whole text, so the site's "try it" box works for both. A received channel text with no `": "` still gets
+   msg rules only, as planned.
+5. **Escapes.** A `\` followed by anything but `*`, `?` or `\` is refused when a rule is added ("\ must be
+   followed by *, ? or \"). The matcher still treats a lone `\` at the end as a literal `\`, so a damaged or
+   copied rule can't make it misbehave. Bytes below 0x20 are refused in patterns, and the load check
+   refuses them too, so a rule line in a reply can't hold a line break.
+6. **Spaces.** Spaces at the start and end of a pattern are dropped (phones add them).
+7. **Mentions.** The inside of `@[...]` ends at the first `]`; a mention with no `]` after it isn't one.
+8. **Duplicates.** A rule is "already blocked" when kind, mention flag and data are the same (ASCII letters in
+   either case). `user bob` and `name bob` are two rules. `/unblock <name>` removes the user rule for the name,
+   else the name rule.
+9. **Admins over the mesh** can run the block commands, like every other setting a remote admin can change.
+10. **Direct messages:** only `onMessageRecv` is filtered. Signed messages (room server posts, decision 7)
+    and CLI data replies are left alone.
+11. **Adverts:** the new virtual is `BaseChatMesh::isAdvertBlocked(id, parser, existing)`, called right after
+    the replay check. A replayed advert is dropped by that check first and isn't counted as a hit.
+12. **Repaired direct messages:** the key comes from a contact with that name whose shared secret is already
+    worked out and matches the one that read the message; no new key exchange is started for it. Without
+    one, name rules alone, and none if any contact with that name is a favourite.
+13. **A new command, `get block.known [start] [pattern]`** (not in the plan): the contacts and the adverts
+    heard lately, each once, as `<14 hex of key> <c|h> <name>`, picked by a name pattern. The site needs
+    contacts to offer, and reading them with the app's contacts frame would reset the contact iterator that
+    the MeshCore app may be using on the other Bluetooth service. The T1 had 350 contacts, so the pattern
+    matters: the site searches rather than paging through them all.
+14. **List replies are one item per line**: `> <from>-<to> of <n>`, the items, then `next: <command> <n>` when
+    there is more. Not the sensors pager's `> <total> <from> rec;rec`: names are stranger text and can hold
+    `;` and `,`, but never a line break once shown.
+15. **A page can hold fewer than three rules** when they are long key prefixes: a 31-byte prefix shows as 62
+    hex digits. Name and msg rules (31 bytes at most) fit three or more.
+16. **The tests for the settings round trip run in `native_cli`**, not `native`: `NodePrefs` needs the radio
+    prefs, which need `target.h` from `test/cli_mocks`. `test/cli_mocks/Stream.h` now prints numbers the way
+    Arduino's `Print` does (it printed nothing before), so a companion built on the PC reloads its settings;
+    `fuzz_companion` gets that too.
+17. **End-to-end check on the PC.** `test/fuzz/check_companion_block.cpp`: two real companions joined through
+    the radio mock, run by `test/fuzz/run.sh` before the fuzzers (pass/fail, not a fuzzer). It covers what no
+    free bench radio could send (see Results).
+18. **Late changes.** `BlockList.cpp` is built for size (`-Os` by pragma; see Results). And two for safety: `List::add` itself refuses a pattern with a byte below 0x20 (not only the
+    command parser), so no caller can store a rule that makes the whole set fail the load check. A pending
+    block save also runs just before `checkReboot()`, so a rule added and a reboot handled in the same pass
+    are saved first.
+19. **The site.** It adds the `\` escapes for names, offers `user` or `name` with a "mentions too" tick, checks
+    that rule n is still the same rule before `unblock n` (numbers move when one is removed), and says the
+    firmware needs updating when `get block` is an unknown command.
+
+## Results (6 Dec 2026)
+
+**Tests.** `test/test_block` (39 tests, also under AddressSanitizer), 6 settings tests in
+`test/test_companion_node_prefs`, the release set (`pio test -e native_asan -e native_kiss_modem
+-e native_crypto -e native_entropy -e native_cli -e native_meshtastic -e native_wxsensor -e native_clone`)
+and `test/fuzz/run.sh 60` all pass (727 native tests; 13 fuzzers and the end-to-end check, no findings).
+`fuzz_block` ran 1.7 million inputs in its first 90 s with no finding. CI already runs `test/fuzz/run.sh`, so
+`fuzz_block` and `check_companion_block` gate releases with no workflow change. All 10 CI targets build under
+`-Werror`.
+
+**A bug found on the way and fixed:** the channel `/help` text with the three block lines was 265 bytes (322
+with `set dbg on`), copied into `checkConsole`'s 256-byte stack buffer. It is now sent as two messages, like
+the direct-message `/help`; `check_companion_block` and a `fuzz_companion` seed run `/help` in a channel with
+`dbg on` under AddressSanitizer.
+
+**Size** (`pio run`, before → after this work):
+
+| Build | Flash | RAM |
+|---|---|---|
+| MeshTracker_X1_companion_radio_ble | 615,260 → 627,108 (+11.8 KB) | 183,696 → 184,192 (+496 B) |
+| Heltec_t1_companion_radio_usb | 589,756 → 602,124 (+12.4 KB) | 130,940 → 131,436 (+496 B) |
+| ab_labs_wisblock_nicerf_LoRa2021F33-2G4_companion_radio_ble | 671,400 → 683,944 (+12.5 KB, 28.1 KB left of 712,704) | 184,364 → 184,860 (+496 B) |
+
+The firmware is built with `-Ofast`, so `BlockList.cpp` starts with `#pragma GCC optimize("Os")`: that took
+3.2 KB off (its object 13.8 → 9.9 KB). Nothing in it is speed-critical. Most of what is left is the command
+parser, the reply builders and the `/` commands. Trimming further was left for the owner to decide: shorter
+replies, or dropping `get block.known` or the `/block` name list, would each save a few hundred bytes to a
+couple of KB.
+
+**`check_companion_block`** (two companions on the PC), all 25 checks pass (`/help` in a channel included): an advert from someone new reaches
+the app; a channel message reaches it and its sender is in `get block.seen`; after `block user bob` a message
+from Bob doesn't, and `get block.last` names it; a mention `@[Bob]` from someone else is dropped and their next
+message isn't; a msg rule drops only matching text; `/block Al` typed in a channel sends nothing and makes a
+user rule that blocks; a direct message reaches the app, `block key <2 bytes>` picks the one contact, and the
+next direct message is dropped but still acknowledged; an advert from the blocked key doesn't reach the app and
+the contact keeps its old name; `/unblock` and `/block` typed in the direct message chat remove and add the key
+rule; an advert with a blocked name doesn't reach the app; the rules are back after a restart.
+
+**Bench (Heltec T1 USB companion "AlexT1", 910.525 MHz, receive only).** Flashed twice from this work.
+- The console commands from USB: replies as documented; rules survive a reboot.
+- Stack after the commands: see decision 3.
+- Live adverts: with `block name *` for 4 minutes, 3 adverts were blocked (`get block.last`: an advert from
+  N8/KC0NSS) and none reached the app; 1 advert push in the 4 minutes before. No channel message was heard in
+  10 minutes, so channel and direct messages were tested only on the PC (above).
+- The site's Blocking tab, run in Chromium against the T1 through a USB bridge standing in for Bluetooth:
+  loads the rules, names heard and contacts; adds a msg rule, tries it, blocks a contact by key, removes both
+  (the renumbering check passes); fits a 390-pixel phone screen; says to update old firmware.
+
+**Not done.** A second MeshCore radio wasn't free (the other attached boards are an MLAT receiver whose
+wiring can't run MeshCore radio, and an unidentified XIAO left alone), so these are still to do on hardware:
+channel and direct messages from a blocked sender over the air, a third radio seeing them relayed, a clone
+copy carrying the rules, `dmg on` with a damaged message from a blocked name, and the site over real
+Bluetooth on a BLE build.

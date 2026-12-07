@@ -4,6 +4,7 @@
 #include <helpers/CommonRadioPrefs.h>
 #include <helpers/CommonGpsPrefs.h>
 #include <helpers/DynamicConfigSerializer.h>
+#include <helpers/BlockList.h>
 
 #define TELEM_MODE_DENY            0
 #define TELEM_MODE_ALLOW_FLAGS     1     // use contact.flags
@@ -48,6 +49,11 @@ public:
   // contacts allowed to use 'find' on this radio: public key, then the newest request time
   // accepted from them (little endian, so old requests can't be replayed). All zero = unused.
   uint8_t  find_allow[MAX_FIND_ALLOW][FIND_ALLOW_REC];
+  // blocking rules, packed (src/helpers/BlockList.h, docs/blocking.md), with their count and length
+  // saved beside them so a damaged or partly missing set is noticed at load
+  uint8_t  block_rules[BLOCK_BUF_SIZE];
+  uint8_t  block_n = 0;
+  uint16_t block_u = 0;
   uint8_t  gps_enabled = 0;      // GPS enabled flag (0=disabled, 1=enabled)
   uint32_t gps_interval = 0;     // GPS read interval in seconds
   uint32_t gps_period = 0;       // periodic acquisition interval in seconds
@@ -418,6 +424,33 @@ public:
   FindPrefs find;   // public so the find code can read and set find.ext
 private:
 
+  // The blocking rules: 256 bytes in eight keys of 32 (a value is at most 127 characters of hex), only
+  // the ones in use written. The count and length go with them for the load check.
+  class BlockPrefs : public ConfigSerializer {
+    NodePrefs* _parent;
+  protected:
+    void structure() override {
+      if (_context->op() == OP::WRITE) {
+        int c = 0, u = 0;
+        if (!block::List::walk(_parent->block_rules, c, u)) { c = 0; u = 0; }
+        _parent->block_n = (uint8_t) c;
+        _parent->block_u = (uint16_t) u;
+      }
+      def("n", _parent->block_n);
+      def("u", _parent->block_u);
+      static const uint8_t unused[32] = { 0 };
+      for (int i = 0; i < BLOCK_BUF_SIZE / 32; i++) {
+        uint8_t* chunk = &_parent->block_rules[i * 32];
+        if (_context->op() == OP::WRITE && memcmp(chunk, unused, 32) == 0) continue;
+        char key[4] = { 'r', (char)('0' + i), 0 };
+        def(key, (void *) chunk, 32);
+      }
+    }
+  public:
+    BlockPrefs(NodePrefs* parent) : _parent(parent) { }
+  };
+  BlockPrefs block_prefs;
+
   DynamicConfigSerializer custom;
 
 #ifdef ENABLE_WIFI_INTERFACE
@@ -472,6 +505,7 @@ protected:
     def("comp", companion);
     def("custom", custom);
     def("find", find);
+    if (_context->op() != OP::WRITE || block_rules[0] != 0) def("block", block_prefs);   // nothing when no rules
     def("mt", mt);
     def("wx", wx);
     def("air", air);
@@ -486,7 +520,7 @@ protected:
 #endif
   }
 public:
-  NodePrefs() : radio(this), gps(this), companion(this), find(this), custom(&radio)
+  NodePrefs() : radio(this), gps(this), companion(this), find(this), block_prefs(this), custom(&radio)
 #ifdef ENABLE_WIFI_INTERFACE
     , wifi(this)
 #endif
@@ -498,7 +532,10 @@ public:
     default_scope_name[0] = 0;
     memset(default_scope_key, 0, sizeof(default_scope_key));
     memset(find_allow, 0, sizeof(find_allow));
+    clearBlockRules();
   }
+  // before a settings file is read over these prefs: keys missing from it must not leave old rules
+  void clearBlockRules() { memset(block_rules, 0, sizeof(block_rules)); block_n = 0; block_u = 0; }
   // new accessor methods
   bool isRepeatEn() const { return repeat.disable_fwd == 0; }
   void setRepeatEn(bool en) { repeat.disable_fwd = en ? 0 : 1; }

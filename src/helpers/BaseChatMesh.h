@@ -103,6 +103,9 @@ protected:
   // 'UI' concepts, for sub-classes to implement
   virtual bool isAutoAddEnabled() const { return true; }
   virtual bool shouldAutoAddContactType(uint8_t type) const { return true; }
+  // An advert from someone the owner blocked: dropped before it can add, update or announce a contact
+  // (it is still forwarded; that happens before this). existing: the contact it is from, or NULL.
+  virtual bool isAdvertBlocked(const mesh::Identity& id, const AdvertDataParser& parser, const ContactInfo* existing) { return false; }
   virtual void onContactsFull() {};
   virtual bool shouldOverwriteWhenFull() const { return false; }
   virtual uint8_t getAutoAddMaxHops() const { return 0; }  // 0 = no limit, 1 = direct (0 hops), N = up to N-1 hops
@@ -183,6 +186,7 @@ public:
   bool  removeContact(ContactInfo& contact);
   bool  addContact(const ContactInfo& contact);
   int getTotalContactSlots() const { return num_contacts; }
+  const ContactInfo* contactAt(int i) const { return i >= 0 && i < num_contacts ? &contacts[i] : NULL; }
   int getNumContacts() const { return num_contacts - MAX_ANON_CONTACTS; }  // don't include the reserved slots at start
   bool getContactByIdx(uint32_t idx, ContactInfo& contact);
   ContactsIterator startContactsIterator();
