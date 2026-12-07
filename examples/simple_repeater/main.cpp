@@ -6,7 +6,7 @@
 #include "MyMesh.h"
 
 #ifdef ETHERNET_ENABLED
-  #define ETHERNET_CLI_BANNER "MeshCore Repeater CLI"
+  #define ETHERNET_CLI_BANNER "fluxcore Repeater CLI"
   #include <helpers/nrf52/EthernetCLI.h>
 #endif
 

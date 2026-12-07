@@ -368,7 +368,7 @@ public:
   }
 
   void showWelcome() {
-    Serial.println("===== MeshCore Chat Terminal =====");
+    Serial.println("===== fluxcore Chat Terminal =====");
     Serial.println();
     Serial.printf("WELCOME  %s\n", _prefs.node_name);
     mesh::Utils::printHex(Serial, self_id.pub_key, PUB_KEY_SIZE);

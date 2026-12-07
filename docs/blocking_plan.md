@@ -337,7 +337,7 @@ MeshCore app reads. That is why the radio keeps the recent-sender list.
 
 **Where things stand (6 Dec 2026, evening).** Steps 1 to 5 are done, including the site editor, and
 nothing is committed in either repo: the plan says to ask first, and a push to `beala/main` builds a release.
-In MeshCore: `src/helpers/BlockList.*`, `examples/companion_radio/MyMeshBlock.cpp`, the hooks, the settings
+In fluxcore: `src/helpers/BlockList.*`, `examples/companion_radio/MyMeshBlock.cpp`, the hooks, the settings
 field, `test/test_block`, `test/fuzz/fuzz_block.cpp`, `test/fuzz/check_companion_block.cpp`, `docs/blocking.md`,
 a section in `docs/companion_cli.md`, and this file. The pointer to this plan in [ideas.md](ideas.md) was
 removed (built ideas leave that file). In fluxcore-site (`~/workspace/fluxcore-flasher`): the Blocking tab in

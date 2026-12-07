@@ -197,7 +197,7 @@ longer shows "random" for a radio using 123456.
 | Fake radio fooling the phone | Not addressed (phone and app side) |
 | Someone holding the radio | Not addressed |
 
-## Fluxcore
+## fluxcore
 
 - On the same phone it shares the phone's bond and link: no change, no press.
 - In desktop Chrome it's a separate device: pair it once during a window.

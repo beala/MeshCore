@@ -42,13 +42,11 @@ Environment Variables:
                    If not set, debug flags from variant platformio.ini files are used.
 
 Examples:
-Build without debug logging:
-$ export FIRMWARE_VERSION=v1.0.0
+Build without debug logging (FIRMWARE_VERSION defaults to tools/version.sh, e.g. v1.18.0-flux.124):
 $ export DISABLE_DEBUG=1
 $ sh build.sh build-firmware RAK_4631_repeater
 
 Build with debug logging (default, uses flags from variant files):
-$ export FIRMWARE_VERSION=v1.0.0
 $ sh build.sh build-firmware RAK_4631_repeater
 EOF
 }
@@ -126,24 +124,18 @@ build_firmware() {
   # get env platform for post build actions
   ENV_PLATFORM=($(get_platform_for_env $1))
 
-  # get git commit sha
-  COMMIT_HASH=$(git rev-parse --short HEAD)
-
   # set firmware build date
   FIRMWARE_BUILD_DATE=$(date '+%d-%b-%Y')
 
-  # get FIRMWARE_VERSION, which should be provided by the environment
+  # fluxcore: the version is the upstream release plus a count, e.g. v1.18.0-flux.124 (tools/version.sh),
+  # unless FIRMWARE_VERSION is set; no commit hash is added
   if [ -z "$FIRMWARE_VERSION" ]; then
-    echo "FIRMWARE_VERSION must be set in environment"
-    exit 1
+    FIRMWARE_VERSION=$(tools/version.sh)
   fi
-
-  # set firmware version string
-  # e.g: v1.0.0-abcdef
-  FIRMWARE_VERSION_STRING="${FIRMWARE_VERSION}-${COMMIT_HASH}"
+  FIRMWARE_VERSION_STRING="${FIRMWARE_VERSION}"
 
   # craft filename
-  # e.g: RAK_4631_Repeater-v1.0.0-SHA
+  # e.g: RAK_4631_Repeater-v1.18.0-flux.124
   FIRMWARE_FILENAME="$1-${FIRMWARE_VERSION_STRING}"
 
   # add firmware version info to end of existing platformio build flags in environment vars

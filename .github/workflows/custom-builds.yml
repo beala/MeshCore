@@ -1,7 +1,11 @@
 name: Custom Builds
 
-# Releases firmware from beala/main, this fork's own main line: each push builds the boards below and
-# publishes a release if beala/main changed since the last one.
+# Releases fluxcore firmware from beala/main, this fork's own main line: each push builds the boards
+# below and publishes a release if beala/main changed since the last one.
+#
+# Versions (tools/version.sh): the upstream release merged in, plus how many commits beala/main has had
+# since it came in, e.g. v1.18.0-flux.124. The release's tag is the version. Releases from before
+# 2026-12-07 are tagged beala-<sha>.
 #
 # Features: commit them to beala/main (or merge a short-lived branch into it) and push; the push
 # starts a run. Upstream PRs: cut a branch from upstream/dev and cherry-pick the feature onto it.
@@ -41,7 +45,9 @@ env:
     ab_labs_wisblock_nicerf_LoRa2021F33-2G4_companion_radio_ble
     ab_labs_wisblock_nicerf_LoRa2021F33-2G4_repeater
     RAK_3401_repeater
-  KEEP_RELEASES: 10  # older beala-* releases (and their tags) are deleted
+  KEEP_RELEASES: 10  # older releases (and their tags) are deleted
+  # our releases' tags: v1.18.0-flux.124, and the older beala-<sha>
+  RELEASE_TAGS: '^(v[0-9]+[.][0-9]+[.][0-9]+-flux[.][0-9]+|beala-[0-9a-f]+)$'
 
 jobs:
 
@@ -53,7 +59,6 @@ jobs:
       tag: ${{ steps.check.outputs.tag }}
       short: ${{ steps.check.outputs.short }}
       targets: ${{ steps.describe.outputs.targets }}
-      firmware_version: ${{ steps.describe.outputs.firmware_version }}
       date: ${{ steps.describe.outputs.date }}
       notes: ${{ steps.describe.outputs.notes }}
     steps:
@@ -64,12 +69,14 @@ jobs:
           ref: beala/main
           fetch-depth: 0
 
-      - name: Fetch upstream dev
-        # only for the release notes, which say how much of upstream is in this build
+      - name: Fetch upstream dev and release tags
+        # dev for the release notes, which say how much of upstream is in this build; the companion-v*
+        # release tags for the version
         id: rebuild
         run: |
           git remote add upstream https://github.com/meshcore-dev/MeshCore.git
           git fetch --no-tags upstream dev
+          git fetch --no-tags --force upstream 'refs/tags/companion-v*:refs/tags/companion-v*'
           echo "sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
 
       - name: Check for existing release
@@ -79,7 +86,7 @@ jobs:
           SHA: ${{ steps.rebuild.outputs.sha }}
         run: |
           SHORT=${SHA:0:7}
-          TAG="beala-${SHORT}"
+          TAG=$(tools/version.sh "$SHA")   # e.g. v1.18.0-flux.124
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "short=$SHORT" >> $GITHUB_OUTPUT
           if [ "${{ github.event.inputs.force }}" != "true" ] \
@@ -97,15 +104,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "targets=$(echo $TARGETS | jq -Rc 'split(" ")')" >> $GITHUB_OUTPUT
-          # Name builds after the latest upstream release they are newer than, e.g. v1.18.0-dev-beala
-          LATEST=$(git ls-remote --tags --refs upstream 'companion-v*' | sed 's#.*/companion-##' | sort -V | tail -1)
-          echo "firmware_version=${LATEST}-dev-beala" >> $GITHUB_OUTPUT
           echo "date=$(date -u +%Y-%m-%d)" >> $GITHUB_OUTPUT
           {
             echo 'notes<<EOF'
-            echo "Firmware built from [beala/main](https://github.com/${GITHUB_REPOSITORY}/tree/beala/main) at $(git rev-parse --short HEAD), which includes upstream \`dev\` up to $(git rev-parse --short $(git merge-base upstream/dev HEAD)) ($(git rev-list --count HEAD..upstream/dev) newer upstream commits not merged)."
+            echo "fluxcore ${{ steps.check.outputs.tag }}: firmware built from [beala/main](https://github.com/${GITHUB_REPOSITORY}/tree/beala/main) at $(git rev-parse --short HEAD), which includes upstream \`dev\` up to $(git rev-parse --short $(git merge-base upstream/dev HEAD)) ($(git rev-list --count HEAD..upstream/dev) newer upstream commits not merged)."
             PREV=$(gh release list --repo ${{ github.repository }} --limit 50 --json tagName,createdAt \
-              -q '[.[] | select(.tagName | startswith("beala-"))] | sort_by(.createdAt) | reverse | .[0].tagName')
+              -q '[.[] | select(.tagName | test(env.RELEASE_TAGS))] | sort_by(.createdAt) | reverse | .[0].tagName')
             if [ -n "$PREV" ] && git rev-parse -q --verify "$PREV^{commit}" >/dev/null \
                && git merge-base --is-ancestor "$PREV" HEAD; then
               echo
@@ -169,7 +173,7 @@ jobs:
 
       - name: Build ${{ matrix.target }}
         env:
-          FIRMWARE_VERSION: ${{ needs.prepare.outputs.firmware_version }}
+          FIRMWARE_VERSION: ${{ needs.prepare.outputs.tag }}
         run: /usr/bin/env bash build.sh build-firmware ${{ matrix.target }}
 
       - name: Upload Firmware
@@ -195,7 +199,7 @@ jobs:
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ needs.prepare.outputs.sha }}
-          name: ${{ needs.prepare.outputs.date }} (${{ needs.prepare.outputs.short }})
+          name: fluxcore ${{ needs.prepare.outputs.tag }} (${{ needs.prepare.outputs.date }})
           body: ${{ needs.prepare.outputs.notes }}
           files: out/*
 
@@ -204,7 +208,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release list --repo ${{ github.repository }} --limit 200 --json tagName,createdAt \
-            -q '[.[] | select(.tagName | startswith("beala-"))] | sort_by(.createdAt) | reverse | .[]
+            -q '[.[] | select(.tagName | test(env.RELEASE_TAGS))] | sort_by(.createdAt) | reverse | .[]
                 | .tagName' \
             | tail -n +$((KEEP_RELEASES + 1)) \
             | while read -r tag; do

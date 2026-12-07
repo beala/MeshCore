@@ -41,19 +41,13 @@
 class SplashScreen : public UIScreen {
   UITask* _task;
   unsigned long dismiss_after;
-  char _version_info[12];
+  char _version_info[24];
   const char* _build_date;
 
 public:
   SplashScreen(UITask* task, const char* ver, const char* build_date) : _task(task) {
-    // strip off dash and commit hash by changing dash to null terminator
-    // e.g: v1.2.3-abcdef -> v1.2.3
-    const char *dash = strchr(ver, '-');
-
-    int len = dash ? dash - ver : strlen(ver);
-    if (len >= (int) sizeof(_version_info)) len = sizeof(_version_info) - 1;
-    memcpy(_version_info, ver, len);
-    _version_info[len] = 0;
+    // the whole fluxcore version, e.g. v1.18.0-flux.124 (it has no commit hash to strip)
+    StrHelper::strncpy(_version_info, ver, sizeof(_version_info));
 
     _build_date = build_date;
 
@@ -61,13 +55,13 @@ public:
   }
 
   int render(DisplayDriver& display) override {
-    // meshcore logo
+    // fluxcore name
     display.setColor(UIColor::corp_blue);
-    int logoWidth = 128;
-    display.drawXbm((display.width() - logoWidth) / 2, 3, meshcore_logo, logoWidth, 13);
+    display.setTextSize(2);
+    display.drawTextCentered(display.width() / 2, 3, "fluxcore");
 
-    // meshcore website
-    const char* website = "https://meshcore.io";
+    // fluxcore website
+    const char* website = "fluxcore.party";
     display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
     uint16_t websiteWidth = display.getTextWidth(website);

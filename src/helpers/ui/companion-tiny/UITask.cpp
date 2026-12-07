@@ -57,20 +57,14 @@ public:
 
   int render(DisplayDriver& display) override {
     if (millisPendingOrClear(version_after)) {
-    // meshcore logo
+    // fluxcore name
     display.setColor(UIColor::corp_blue);
-    display.drawXbm(0, 0, meshcore_logo, 72, 36);
+    display.setTextSize(1);
+    display.drawTextCentered(display.width()/2, 14, "fluxcore");
     } else {
 
-    // meshcore website
-    const char* website = "meshcore.io";
-    display.setColor(UIColor::primary_txt);
-    display.setTextSize(1);
-    uint16_t websiteWidth = display.getTextWidth(website);
-    display.setCursor((display.width() - websiteWidth) / 2, 9);
-    display.print(website);
-
     // version info
+    display.setColor(UIColor::primary_txt);
     display.setTextSize(1);
     display.drawTextCentered(display.width()/2, 18, _version_info);
 
