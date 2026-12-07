@@ -116,6 +116,7 @@ public:
   }
   uint32_t getBlobSavedAt(const uint8_t[], int) override { return saved_at; }
   using BaseChatMesh::advertCopyDue;
+  using BaseChatMesh::advert_changed_contact;
   using BaseChatMesh::ADVERT_COPY_REFRESH_SECS;
 
   void advert(const mesh::Identity& id, uint32_t ts, const char* name, double lat = 0, double lon = 0, bool loc = false) {
@@ -174,6 +175,21 @@ TEST(AdvertCopy, SavedForNewContactThenOnlyOnChangeOrAge) {
   f.rtc.setCurrentTime(f.chat.saved_at + TestChatMesh::ADVERT_COPY_REFRESH_SECS);
   f.chat.advert(f.alice, 2004, "alice2", 45.6, -122.6, true);
   EXPECT_EQ(f.chat.saves, 5);                     // a week old
+}
+
+TEST(AdvertCopy, ChangeFlagForContactSaves) {
+  // advert_changed_contact tells the companion to save soon (true) or within the hour (false)
+  Fixture f;
+  f.chat.advert(f.alice, 1000, "alice");
+  EXPECT_TRUE(f.chat.advert_changed_contact);     // added
+  f.chat.advert(f.alice, 1001, "alice");
+  EXPECT_FALSE(f.chat.advert_changed_contact);    // only timestamps
+  f.chat.advert(f.alice, 1002, "alicia");
+  EXPECT_TRUE(f.chat.advert_changed_contact);     // renamed
+  f.chat.advert(f.alice, 1003, "alicia", 1.0, 2.0, true);
+  EXPECT_TRUE(f.chat.advert_changed_contact);     // position
+  f.chat.advert(f.alice, 1004, "alicia", 1.0, 2.0, true);
+  EXPECT_FALSE(f.chat.advert_changed_contact);
 }
 
 TEST(AdvertCopy, ReplayedAdvertNotSaved) {

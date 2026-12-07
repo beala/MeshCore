@@ -147,6 +147,7 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
   }
 
   bool is_new = false; // true = not in contacts[], false = exists in contacts[]
+  bool added = false;   // a slot was taken for it just now
   if (from == NULL) {
     if (!shouldAutoAddContactType(parser.getType())) {
       ContactInfo ci;
@@ -175,6 +176,7 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
     }
     
     populateContactFromAdvert(*from, id, parser, timestamp);
+    added = true;
     from->sync_since = 0;
     from->shared_secret_valid = false;
   }
@@ -182,8 +184,9 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
   // save the raw advert (for Share and Export) only when it's due: every save rewrites flash
   char adv_name[sizeof(from->name)];
   StrHelper::strncpy(adv_name, parser.getName(), sizeof(adv_name));
-  bool content_changed = is_new || strcmp(from->name, adv_name) != 0 || from->type != parser.getType()
+  bool content_changed = added || strcmp(from->name, adv_name) != 0 || from->type != parser.getType()
       || (parser.hasLatLon() && (from->gps_lat != parser.getIntLat() || from->gps_lon != parser.getIntLon()));
+  advert_changed_contact = content_changed;   // read by onDiscoveredContact() to pick how soon to save
   if (advertCopyDue(content_changed, getBlobSavedAt(id.pub_key, PUB_KEY_SIZE), getRTCClock()->getCurrentTime())) {
     putBlobByKey(id.pub_key, PUB_KEY_SIZE, temp_buf, plen);
   }

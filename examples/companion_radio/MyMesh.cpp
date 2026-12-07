@@ -117,6 +117,11 @@
 #define DIRECT_SEND_PERHOP_FACTOR       6.0f
 #define DIRECT_SEND_PERHOP_EXTRA_MILLIS 250
 #define LAZY_CONTACTS_WRITE_DELAY       5000
+// Adverts that only move a contact's timestamps are saved at most this often (a save rewrites the whole
+// contacts file). Name, type or position changes still save after LAZY_CONTACTS_WRITE_DELAY. Losing the
+// newer timestamps to a power cut is harmless: an advert replayed from before the last real change is
+// older than the saved timestamp, and anything after it carries the same contents.
+#define CONTACTS_TIMES_WRITE_DELAY      (60UL * 60 * 1000)
 
 #define PUBLIC_GROUP_PSK                "izOH6cXN6mrJ5e26oRXNcg=="
 
@@ -468,6 +473,7 @@ void MyMesh::checkReboot() {
   if (waiting && !millisHasNowPassed(_reboot_at + REBOOT_WAIT_MS - REBOOT_DELAY_MS)) return;
   reboot_ts[0] = REBOOT_TS_MAGIC;   // so a resent 'reboot' isn't run again after the restart
   reboot_ts[1] = _console_ran_reboot ? _console_last_ts : 0;
+  flushContacts();
   board.reboot();   // doesn't return
 }
 
@@ -891,7 +897,13 @@ void MyMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path
 
   if (_listener) _listener->onDiscoveredContact(contact, is_new, path_len, path);
 
-  if (!is_new) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY); // only schedule lazy write for contacts that are in contacts[]
+  if (!is_new) {   // only schedule a write for contacts that are in contacts[]
+    if (advert_changed_contact) {
+      dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
+    } else if (!contacts_times_due) {
+      contacts_times_due = futureMillis(CONTACTS_TIMES_WRITE_DELAY);
+    }
+  }
 }
 
 void MyMesh::onContactPathUpdated(const ContactInfo &contact) {
@@ -1430,6 +1442,8 @@ MyMesh::MyMesh(mesh::Radio &radio, mesh::RNG &rng, mesh::RTCClock &rtc, SimpleMe
   next_ack_idx = 0;
   sign_data = NULL;
   dirty_contacts_expiry = 0;
+  contacts_times_due = 0;
+  _app_was_connected = false;
   memset(advert_paths, 0, sizeof(advert_paths));
   memset(send_scope.key, 0, sizeof(send_scope.key));
   send_unscoped = false;
@@ -2127,9 +2141,7 @@ void MyMesh::handleCmdFrame(size_t len) {
       writeOKFrame();
     }
   } else if (cmd_frame[0] == CMD_REBOOT && memcmp(&cmd_frame[1], "reboot", 6) == 0) {
-    if (dirty_contacts_expiry) { // is there are pending dirty contacts write needed?
-      saveContacts();
-    }
+    flushContacts();
     board.reboot();
   } else if (cmd_frame[0] == CMD_GET_BATT_AND_STORAGE) {
     uint8_t reply[11];
@@ -2716,6 +2728,14 @@ static bool save_filter(const ContactInfo& c) {
 
 void MyMesh::saveContacts() {
   _store->saveContacts(this, save_filter);
+  contacts_times_due = 0;   // this save carries the timestamps too
+}
+
+void MyMesh::flushContacts() {
+  if ((dirty_contacts_expiry || contacts_times_due) && !_xfer_on) {
+    saveContacts();
+    dirty_contacts_expiry = 0;
+  }
 }
 
 void MyMesh::enterCLIRescue() {
@@ -2935,6 +2955,7 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
 
   if (strcmp(command, "poweroff") == 0 || strcmp(command, "shutdown") == 0) {
+    flushContacts();
     board.powerOff(); // doesn't return
     return true;
   }
@@ -3720,6 +3741,7 @@ void MyMesh::checkCLIRescueCmd() {
       }
 
     } else if (strcmp(cli_command, "reboot") == 0) {
+      flushContacts();
       board.reboot();  // doesn't return
     } else {
       Serial.println("  Error: unknown command");
@@ -3926,6 +3948,13 @@ void MyMesh::loop() {
     saveContacts();
     dirty_contacts_expiry = 0;
   }
+  if (contacts_times_due && !_xfer_on && millisHasNowPassed(contacts_times_due)) {
+    saveContacts();
+  }
+  // the app going away is a likely moment for the radio to be switched off or unplugged
+  bool app_connected = _serial && _serial->isConnected();
+  if (_app_was_connected && !app_connected) flushContacts();
+  _app_was_connected = app_connected;
 }
 
 // To check if there is pending work

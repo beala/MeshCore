@@ -51,6 +51,12 @@ path. `last_advert_timestamp` is also the replay check for adverts, so if it isn
 leaves the check stale until that contact's next genuine advert (someone could replay an older advert and
 bring back an old name, position or path until then).
 
+**Done 7 Dec (option A, in part):** an advert that only moves a contact's timestamps is saved within the
+hour (`CONTACTS_TIMES_WRITE_DELAY`); a new contact or a changed name, type or position still saves after
+5 s. Anything waiting is saved before a reboot, power-off, or when the app disconnects. Probe XIAO on the
+mesh: 5 adverts from a known contact plus 2.5 min of traffic caused no erases (17 before, 55 before the
+advert-copy change); a reboot kept the newer timestamps.
+
 **Options.**
 
 | | What | Wear cut | Cost |

@@ -295,6 +295,7 @@ private:
   // helpers, short-cuts
   void saveChannels() { _store->saveChannels(this); }
   void saveContacts();
+  void flushContacts();   // save now if anything is waiting (before a reboot or power-off)
 
   DataStore* _store;
   ClockStore _clock_store;       // the clock saved to flash now and then
@@ -325,7 +326,9 @@ private:
   uint8_t app_target_ver;
   uint8_t *sign_data;
   uint32_t sign_data_len;
-  unsigned long dirty_contacts_expiry;
+  unsigned long dirty_contacts_expiry;   // a contact changed: save soon
+  unsigned long contacts_times_due;      // only advert timestamps moved: save by then (at most hourly)
+  bool _app_was_connected;
 
   TransportKey send_scope;
 

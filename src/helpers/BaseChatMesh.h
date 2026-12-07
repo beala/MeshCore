@@ -149,6 +149,9 @@ protected:
   // Mesh overrides
   // Whether to save a new copy of a contact's advert: only when its name, type or location changed,
   // the copy is missing, or it is a week old. Any validly signed advert works for Share/Export.
+  // Set by onAdvertRecv() before it calls onDiscoveredContact(): true when the contact was just added or its
+  // name, type or position changed; false when only its timestamps moved.
+  bool advert_changed_contact = false;
   static constexpr uint32_t ADVERT_COPY_REFRESH_SECS = 7 * 24 * 3600;
   static bool advertCopyDue(bool content_changed, uint32_t saved_at, uint32_t now) {
     if (content_changed || saved_at == 0) return true;
