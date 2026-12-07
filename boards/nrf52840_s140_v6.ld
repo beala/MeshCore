@@ -5,7 +5,7 @@ GROUP(-lgcc -lc -lnosys)
 
 MEMORY
 {
-  FLASH (rx)     : ORIGIN = 0x26000, LENGTH = 0xED000 - 0x26000
+  FLASH (rx)     : ORIGIN = 0x26000, LENGTH = 0xD0000 - 0x26000   /* the key vault, KeyVaultStore.h, starts at 0xD0000 */
 
   /* SRAM required by Softdevice depend on
    * - Attribute Table Size (Number of Services and Characteristics)

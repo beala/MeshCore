@@ -1,3 +1,4 @@
+#include <helpers/KeyVaultStore.h>
 #include <helpers/FlashWear.h>
 #include <Arduino.h>   // needed for PlatformIO
 #include <helpers/EntropyPool.h>
@@ -77,6 +78,12 @@ void setup() {
   InternalFS.begin();
 #if defined(NRF52_PLATFORM)
   flashwear::attach(&InternalFS, 0xED000);
+#endif
+#if defined(NRF52_PLATFORM)
+  {   // the key vault (helpers/KeyVaultStore.h): files lost to a format come back before the key is loaded
+    static const KeyVault::Entry vault_files[] = { { 0, "/_main.id" }, { 0, "/prefs.json" }, { 0, "/s_contacts" }, { 0, "/regions2" } };
+    keyvault::begin(&InternalFS, NULL, vault_files, sizeof(vault_files) / sizeof(vault_files[0]));
+  }
 #endif
   fs = &InternalFS;
   IdentityStore store(InternalFS, "");
@@ -212,6 +219,7 @@ void loop() {
   }
 #endif
 
+  keyvault::loop();
   the_mesh.loop();
   sensors.loop();
 #ifdef DISPLAY_CLASS

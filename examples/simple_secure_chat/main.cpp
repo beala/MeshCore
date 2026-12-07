@@ -1,3 +1,4 @@
+#include <helpers/KeyVaultStore.h>
 #include <Arduino.h>   // needed for PlatformIO
 #include <helpers/EntropyPool.h>
 #include <Mesh.h>
@@ -591,6 +592,12 @@ void setup() {
 
 #if defined(NRF52_PLATFORM)
   InternalFS.begin();
+#if defined(NRF52_PLATFORM)
+  {   // the key vault (helpers/KeyVaultStore.h): files lost to a format come back before the key is loaded
+    static const KeyVault::Entry vault_files[] = { { 0, "/_main.id" } };
+    keyvault::begin(&InternalFS, NULL, vault_files, sizeof(vault_files) / sizeof(vault_files[0]));
+  }
+#endif
   the_mesh.begin(InternalFS);
 #elif defined(RP2040_PLATFORM)
   LittleFS.begin();

@@ -1,4 +1,5 @@
 #include "IdentityStore.h"
+#include "KeyVaultStore.h"
 
 bool IdentityStore::load(const char *name, mesh::LocalIdentity& id) {
   bool loaded = false;
@@ -58,6 +59,7 @@ bool IdentityStore::save(const char *name, const mesh::LocalIdentity& id) {
     bool success = id.writeTo(file);
     file.close();
     MESH_DEBUG_PRINTLN("IdentityStore::save() write - %s", success ? "OK" : "Err");
+    if (success) keyvault::changedNow();   // a new key goes into the vault at once
     return success;
   }
   MESH_DEBUG_PRINTLN("IdentityStore::save() failed");
@@ -87,6 +89,7 @@ bool IdentityStore::save(const char *name, const mesh::LocalIdentity& id, const 
     file.write(tmp, sizeof(tmp));
 
     file.close();
+    keyvault::changedNow();
     return true;
   }
   return false;

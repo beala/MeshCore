@@ -694,6 +694,22 @@ Radio parameters are common to all roles and handled by `CommonRadioPrefs`.
 
 ---
 
+#### Show the spare copy of the key, settings and channels
+**Usage:**
+- `get vault`
+
+**Reply:** `> copy 7, 3940 of 8176 B, 0 files restored at boot`
+
+- The companion keeps a spare copy of its key, its settings and its channels in its own flash, outside the filesystems (0xD0000–0xD3FFF). Contacts aren't in it.
+- If a power cut in the middle of a save leaves a filesystem that has to be formatted, those files come back at the next boot, before the key is read. `files restored at boot` says how many came back this time.
+- The copy number goes up each time it's saved. A new key is copied at once; settings and channel changes within the hour. `, save waiting` means a change isn't in the copy yet.
+- `> off: the program reaches …` means this build's program runs into the vault's flash, so it isn't used.
+- A factory reset clears the copy first, so the old key doesn't come back.
+
+nRF52 only.
+
+---
+
 #### Change Bluetooth transmit power
 **Usage:**
 - `get ble.tx`

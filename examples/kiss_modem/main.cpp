@@ -1,3 +1,4 @@
+#include <helpers/KeyVaultStore.h>
 #include <Arduino.h>
 #include <helpers/EntropyPool.h>
 #include <target.h>
@@ -36,6 +37,12 @@ void loadOrCreateIdentity() {
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   InternalFS.begin();
   IdentityStore store(InternalFS, "");
+#if defined(NRF52_PLATFORM)
+  {   // the key vault (helpers/KeyVaultStore.h): files lost to a format come back before the key is loaded
+    static const KeyVault::Entry vault_files[] = { { 0, "/_main.id" } };
+    keyvault::begin(&InternalFS, NULL, vault_files, sizeof(vault_files) / sizeof(vault_files[0]));
+  }
+#endif
 #elif defined(ESP32)
   SPIFFS.begin(true);
   IdentityStore store(SPIFFS, "/identity");

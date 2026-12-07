@@ -1,6 +1,7 @@
 #include "FlashWear.h"
 #include <Arduino.h>
 #include "CommonCLI.h"
+#include "KeyVaultStore.h"
 #include "TxtDataHelpers.h"
 #include "AdvertDataHelpers.h"
 #include "TxtDataHelpers.h"
@@ -153,6 +154,7 @@ bool CommonCLI::savePrefs(FILESYSTEM* fs) {
   if (file) {
     bool success = _prefs->saveSerial(file);
     file.close();
+    if (success) keyvault::changed();
     return success;
   }
   return false;
@@ -281,6 +283,7 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
     } else if (memcmp(command, "set ", 4) == 0) {
       handleSetCmd(sender_timestamp, command, reply);
     } else if (sender_timestamp == 0 && strcmp(command, "erase") == 0) {
+      keyvault::wipe();   // first: the erase must not get the old key back
       bool s = _callbacks->formatFileSystem();
       sprintf(reply, "File system erase: %s", s ? "OK" : "Err");
     } else if (memcmp(command, "ver", 3) == 0) {
@@ -693,6 +696,8 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
 #if defined(NRF52_PLATFORM)
   if (strcmp(config, "flash.wear") == 0) {   // what the filesystem has written since power-up
     flashwear::report(reply, 140);
+  } else if (strcmp(config, "vault") == 0) {   // the spare copy of the key and settings
+    keyvault::report(reply, 140);
   } else
 #endif
   if (memcmp(config, "allow.read.only", 15) == 0) {

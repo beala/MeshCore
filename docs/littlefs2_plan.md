@@ -172,8 +172,16 @@ Porting means bringing the PR's roughly 800 lines across by hand, not merging:
 1–4 yes, as recommended below. 5 no: nothing goes on #2964 for now. Asking oltaco whether the format is
 settled also waits, and gets its own yes before phase 2.
 
-Done since: the advert copy is saved only when it changed or is a week old (first part of phase 1's fewer
-saves; see `docs/ideas.md`).
+Done since:
+- Phase 1, fewer saves: the advert copy is saved only when it changed or is a week old, and an advert
+  that only moves timestamps saves contacts within the hour (`docs/ideas.md`).
+- Phase 1, key vault: `src/helpers/KeyVault.{h,cpp}` (the format, host-tested with a cut at every erase
+  and program) and `KeyVaultStore.{h,cpp}` (nRF52: 0xD0000-0xD3FFF, two 8 KB copies through the core's
+  page cache). Every nRF52 linker script in `boards/` now ends the program at 0xD0000. Companions keep
+  `/_main.id`, `/prefs.json`, `/channels2`; repeaters, room servers and sensors `/_main.id`,
+  `/prefs.json`, `/s_contacts`, `/regions2`; KISS modem and secure chat the key. `get vault` reports it.
+  Probe XIAO: both filesystems erased over SWD, key, name, radio and channels came back; a cut in the
+  page-0 gap during a settings save formatted InternalFS and the key and settings came back.
 
 ## The decisions as they were put
 

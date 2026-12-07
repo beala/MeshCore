@@ -1,4 +1,5 @@
 #include <helpers/FlashWear.h>
+#include <helpers/KeyVaultStore.h>
 #include "MyMesh.h"
 #include <helpers/ConsoleName.h>
 #include <helpers/KeptRam.h>
@@ -3317,6 +3318,10 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
     flashwear::report(reply, 140);
     return true;
   }
+  if (strcmp(command, "get vault") == 0) {   // the spare copy of the key, settings and channels
+    keyvault::report(reply, 140);
+    return true;
+  }
 #endif
   if (strcmp(command, "get ble.tx") == 0) {
     int p = _serial ? _serial->getBleTxPower() : BLE_TX_NONE;
@@ -3887,6 +3892,7 @@ void MyMesh::checkSerialInterface() {
 
 void MyMesh::loop() {
   _clock_store.loop();
+  keyvault::loop();
   if (_xfer_on) {        // copying this radio: the clone link has the radio to itself
     cloneLoop();
   } else {

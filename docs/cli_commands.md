@@ -214,6 +214,18 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 ## Logging
 
+### Key vault - the spare copy of the key and settings (nRF52)
+**Usage:**
+- `get vault`
+
+**Reply:** `> copy 7, 3940 of 8176 B, 0 files restored at boot`
+
+- The radio keeps a spare copy of the files it must not lose in its own flash, outside the filesystems (0xD0000–0xD3FFF): its key, its settings, and on a repeater or room server its access list (`/s_contacts`) and regions.
+- If a power cut in the middle of a save leaves a filesystem that has to be formatted, those files come back at the next boot from the copy, before the key is read. `files restored at boot` says how many came back this time.
+- The copy number goes up each time it's saved. A new key is copied at once; a settings change within the hour (settings can change often, and each copy costs two page erases). `, save waiting` means a change isn't in the copy yet.
+- `> off: the program reaches …` means this build's program runs into the vault's flash, so it isn't used (a build with a linker script from outside this repository).
+- A factory reset (`erase`) clears the copy first, so the old key doesn't come back.
+
 ### Begin capture of rx log to node storage
 **Usage:** `log start`
 

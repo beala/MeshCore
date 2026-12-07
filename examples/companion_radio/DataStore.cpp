@@ -1,6 +1,16 @@
 #include <Arduino.h>
 #include "DataStore.h"
 #include <SHA256.h>
+#include <helpers/KeyVaultStore.h>
+
+#if defined(NRF52_PLATFORM)
+// What the key vault keeps (helpers/KeyVaultStore.h): fs 0 = _fs, 1 = the contacts and channels FS
+static const KeyVault::Entry VAULT_FILES[] = {
+  { 0, "/_main.id" },     // the key: first, so it always fits
+  { 0, "/prefs.json" },
+  { 1, "/channels2" },
+};
+#endif
 
 #if defined(EXTRAFS) || defined(QSPIFLASH)
   #define MAX_BLOBRECS 100
@@ -57,6 +67,10 @@ void DataStore::begin() {
   checkAdvBlobFile();
   #if defined(EXTRAFS) || defined(QSPIFLASH)
   migrateToSecondaryFS();
+  #endif
+  #if defined(NRF52_PLATFORM)
+  // before anything loads the key: a formatted filesystem gets its key, settings and channels back
+  keyvault::begin(_fs, _getContactsChannelsFS(), VAULT_FILES, sizeof(VAULT_FILES) / sizeof(VAULT_FILES[0]));
   #endif
 #else
   // init 'blob store' support
@@ -180,6 +194,7 @@ bool DataStore::renameFile(FILESYSTEM* fs, const char* from, const char* to) {
 }
 
 bool DataStore::formatFileSystem() {
+  keyvault::wipe();   // first: a factory reset must not get the old key back
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   if (_fsExtra == nullptr) {
     return _fs->format();
@@ -204,7 +219,7 @@ bool DataStore::loadMainIdentity(mesh::LocalIdentity &identity) {
 }
 
 bool DataStore::saveMainIdentity(const mesh::LocalIdentity &identity) {
-  return identity_store.save("_main", identity);
+  return identity_store.save("_main", identity);   // IdentityStore puts it in the vault
 }
 
 void DataStore::loadPrefs(NodePrefs& prefs) {
@@ -279,6 +294,7 @@ bool DataStore::savePrefs(NodePrefs& _prefs) {
   if (file) {
     bool success = _prefs.saveSerial(file);
     file.close();
+    if (success) keyvault::changed();
     return success;
   }
   return false;
@@ -390,6 +406,7 @@ void DataStore::saveChannels(DataStoreHost* host) {
       channel_idx++;
     }
     file.close();
+    keyvault::changed();
   }
 }
 
