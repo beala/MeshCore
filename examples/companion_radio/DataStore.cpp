@@ -378,6 +378,12 @@ void DataStore::saveContacts(DataStoreHost* host, bool (*filter)(const ContactIn
 
 static bool readExact(File& f, uint8_t* buf, uint32_t len) { return f.read(buf, len) == (int) len; }
 
+// Contact saves and loads run only from the main loop, whose stack is small: their buffers live here.
+static uint8_t chunk_rec[CONTACT_RECORD_SIZE];        // one record, being written or read
+static uint8_t chunk_hash_rec[CONTACT_RECORD_SIZE];   // one record, being hashed
+static ChunkHeader chunk_hdr;
+static contactchunks::Hasher* chunk_hasher() { static contactchunks::Hasher h; return &h; }
+
 // Writes chunk 'chunk' with 'count' records got from rec(i, buf), via a temp file and a rename.
 static bool writeChunk(FILESYSTEM* fs, int chunk, const ChunkHeader& h, int count,
                        bool (*rec)(void* ctx, int i, uint8_t* buf), void* ctx) {
@@ -387,10 +393,10 @@ static bool writeChunk(FILESYSTEM* fs, int chunk, const ChunkHeader& h, int coun
   File f = openWrite(fs, tmp);
   if (!f) return false;
   static const uint8_t zero[CONTACT_RECORD_SIZE] = { 0 };
-  uint8_t r[CONTACT_RECORD_SIZE];
+  uint8_t* r = chunk_rec;
   bool ok = f.write((const uint8_t*) &h, sizeof(h)) == sizeof(h);
   for (int i = 0; ok && i < SLOTS_PER_CHUNK; i++) {
-    if (i < count) ok = rec(ctx, i, r) && f.write(r, sizeof(r)) == sizeof(r);
+    if (i < count) ok = rec(ctx, i, r) && f.write(r, CONTACT_RECORD_SIZE) == CONTACT_RECORD_SIZE;
     else ok = f.write(zero, sizeof(zero)) == sizeof(zero);
   }
   f.close();
@@ -406,12 +412,13 @@ static void headerFor(ChunkHeader& h, int chunk, int count, bool (*rec)(void* ct
   h.chunk_index = (uint8_t) chunk;
   h.valid_count = (uint8_t) count;
   for (int i = 0; i < SLOTS_PER_CHUNK; i++) h.tombstones[i] = i < count ? 0 : 1;
-  contactchunks::Hasher hs;
+  contactchunks::Hasher& hs = *chunk_hasher();
+  hs.reset();
   hs.add((const uint8_t*) &h, sizeof(h));
   static const uint8_t zero[CONTACT_RECORD_SIZE] = { 0 };
-  uint8_t r[CONTACT_RECORD_SIZE];
+  uint8_t* r = chunk_hash_rec;
   for (int i = 0; i < SLOTS_PER_CHUNK; i++) {
-    if (i < count && rec(ctx, i, r)) hs.add(r, sizeof(r));
+    if (i < count && rec(ctx, i, r)) hs.add(r, CONTACT_RECORD_SIZE);
     else hs.add(zero, sizeof(zero));
   }
   hs.finish(h.sha256);
@@ -442,7 +449,7 @@ void DataStore::convertLegacyContacts() {
     }
     LegacyRecs l = { &f, (uint32_t) chunk * SLOTS_PER_CHUNK };
     int count = (int) (recs - l.first);
-    ChunkHeader h;
+    ChunkHeader& h = chunk_hdr;
     headerFor(h, chunk, count, legacyRec, &l);
     bool ok = writeChunk(fs, chunk, h, count, legacyRec, &l);
     if (ok) ok = f.truncate(l.first * CONTACT_RECORD_SIZE);
@@ -473,7 +480,7 @@ void DataStore::loadContactChunks(DataStoreHost* host) {
     File f = openRead(fs, name);
     if (!f) continue;
     // pass 1: check the header and the hash, a record at a time
-    ChunkHeader h;
+    ChunkHeader& h = chunk_hdr;
     bool ok = f.size() == CHUNK_FILE_SIZE && readExact(f, (uint8_t*) &h, sizeof(h));
     ok = ok && h.magic == CHUNK_MAGIC && h.version == CHUNK_VERSION && h.chunk_index == k;
     uint8_t want[32];
@@ -484,13 +491,14 @@ void DataStore::loadContactChunks(DataStoreHost* host) {
       memcpy(want, h.sha256, 32);
       memset(h.sha256, 0, 32);
     }
-    uint8_t r[CONTACT_RECORD_SIZE];
+    uint8_t* r = chunk_rec;
     if (ok) {
-      contactchunks::Hasher hs;
+      contactchunks::Hasher& hs = *chunk_hasher();
+      hs.reset();
       hs.add((const uint8_t*) &h, sizeof(h));
       for (int i = 0; ok && i < SLOTS_PER_CHUNK; i++) {
-        ok = readExact(f, r, sizeof(r));
-        hs.add(r, sizeof(r));
+        ok = readExact(f, r, CONTACT_RECORD_SIZE);
+        hs.add(r, CONTACT_RECORD_SIZE);
       }
       uint8_t got[32];
       hs.finish(got);
@@ -501,7 +509,7 @@ void DataStore::loadContactChunks(DataStoreHost* host) {
       memcpy(_chunk_sig[k], want, sizeof(_chunk_sig[k]));
       for (int i = 0; i < SLOTS_PER_CHUNK && !full; i++) {
         if (h.tombstones[i] != 0) continue;
-        if (!f.seek((uint32_t) (i + 1) * CONTACT_RECORD_SIZE) || !readExact(f, r, sizeof(r))) break;
+        if (!f.seek((uint32_t) (i + 1) * CONTACT_RECORD_SIZE) || !readExact(f, r, CONTACT_RECORD_SIZE)) break;
         ContactInfo c = ContactInfo();
         contactchunks::fromRecord(r, c);
         if (!host->onContactLoaded(c)) full = true;
@@ -551,23 +559,21 @@ static bool movedBack(FILESYSTEM* fs, int k, const SaveRecs& next, int next_coun
   contactchunks::chunkName(name, sizeof(name), k);
   File f = fs->open(name, FILE_O_READ);
   if (!f) return false;
-  uint8_t old_keys[SLOTS_PER_CHUNK][8];
+  static uint8_t old_keys[SLOTS_PER_CHUNK][8];
   int n = 0;
-  ChunkHeader h;
+  ChunkHeader& h = chunk_hdr;
   if (f.size() == CHUNK_FILE_SIZE && readExact(f, (uint8_t*) &h, sizeof(h))) {
     for (int i = 0; i < SLOTS_PER_CHUNK; i++) {
-      uint8_t r[CONTACT_RECORD_SIZE];
-      if (!readExact(f, r, sizeof(r))) break;
-      if (h.tombstones[i] == 0) memcpy(old_keys[n++], r, 8);   // the public key's first 8 bytes
+      if (!readExact(f, chunk_rec, CONTACT_RECORD_SIZE)) break;
+      if (h.tombstones[i] == 0) memcpy(old_keys[n++], chunk_rec, 8);   // the public key's first 8 bytes
     }
   }
   f.close();
   SaveRecs s = next;
   s.cached = -1;
   for (int i = 0; i < next_count; i++) {
-    uint8_t r[CONTACT_RECORD_SIZE];
-    if (!saveRec(&s, i, r)) break;
-    for (int o = 0; o < n; o++) if (memcmp(old_keys[o], r, 8) == 0) return true;
+    if (!saveRec(&s, i, chunk_rec)) break;
+    for (int o = 0; o < n; o++) if (memcmp(old_keys[o], chunk_rec, 8) == 0) return true;
   }
   return false;
 }
@@ -575,8 +581,8 @@ static bool movedBack(FILESYSTEM* fs, int k, const SaveRecs& next, int next_coun
 void DataStore::saveContactChunks(DataStoreHost* host, bool (*filter)(const ContactInfo& c)) {
   FILESYSTEM* fs = _getContactsChannelsFS();
   // the new layout: where each chunk's contacts start in the host's list, and how many
-  SaveRecs chunk[MAX_CHUNKS];
-  int count[MAX_CHUNKS];
+  static SaveRecs chunk[MAX_CHUNKS];
+  static int count[MAX_CHUNKS];
   int chunks = 0;
   uint32_t idx = 0;
   while (chunks < MAX_CHUNKS) {
@@ -596,13 +602,13 @@ void DataStore::saveContactChunks(DataStoreHost* host, bool (*filter)(const Cont
     idx = next;
   }
   // which chunks changed
-  ChunkHeader hdr[MAX_CHUNKS];
-  bool changed[MAX_CHUNKS];
+  static bool changed[MAX_CHUNKS];
   for (int k = 0; k < chunks; k++) {
-    headerFor(hdr[k], k, count[k], saveRec, &chunk[k]);
+    chunk[k].cached = -1;
+    headerFor(chunk_hdr, k, count[k], saveRec, &chunk[k]);
     char name[24];
     contactchunks::chunkName(name, sizeof(name), k);
-    changed[k] = memcmp(_chunk_sig[k], hdr[k].sha256, sizeof(_chunk_sig[k])) != 0 || !fs->exists(name);
+    changed[k] = memcmp(_chunk_sig[k], chunk_hdr.sha256, sizeof(_chunk_sig[k])) != 0 || !fs->exists(name);
   }
   // the order: first to last, except that a run of chunks whose contacts moved toward the back goes last
   // to first (see movedBack), so a cut anywhere leaves every contact in at least one chunk
@@ -613,7 +619,9 @@ void DataStore::saveContactChunks(DataStoreHost* host, bool (*filter)(const Cont
     for (int j = m; j >= k; j--) {
       if (!changed[j]) continue;
       chunk[j].cached = -1;
-      if (writeChunk(fs, j, hdr[j], count[j], saveRec, &chunk[j])) memcpy(_chunk_sig[j], hdr[j].sha256, sizeof(_chunk_sig[j]));
+      headerFor(chunk_hdr, j, count[j], saveRec, &chunk[j]);   // again: one header at a time, for the stack
+      chunk[j].cached = -1;
+      if (writeChunk(fs, j, chunk_hdr, count[j], saveRec, &chunk[j])) memcpy(_chunk_sig[j], chunk_hdr.sha256, sizeof(_chunk_sig[j]));
       else memset(_chunk_sig[j], 0, sizeof(_chunk_sig[j]));
     }
     k = m + 1;

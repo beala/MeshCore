@@ -47,6 +47,7 @@ void fromRecord(const uint8_t rec[CONTACT_RECORD_SIZE], ContactInfo& c) {
 
 Hasher::Hasher() { new (state) SHA256(); }
 Hasher::~Hasher() { ((SHA256*) state)->~SHA256(); }
+void Hasher::reset() { ((SHA256*) state)->reset(); }
 void Hasher::add(const uint8_t* data, size_t len) { ((SHA256*) state)->update(data, len); }
 void Hasher::finish(uint8_t out[32]) { ((SHA256*) state)->finalize(out, 32); }
 

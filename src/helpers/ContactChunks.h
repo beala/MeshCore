@@ -59,6 +59,7 @@ struct Hasher {
   alignas(8) uint8_t state[160];   // the SHA256 object, kept here so this header needs no crypto headers
   Hasher();
   ~Hasher();
+  void reset();   // start again
   void add(const uint8_t* data, size_t len);
   void finish(uint8_t out[32]);
 };

@@ -420,6 +420,9 @@ bool isKey(const char* path) {
 bool seedVault(KeyVault::Files& old, Item* items, int n, uint8_t fs_index) {
   KeyVault* v = keyvault::early();
   if (!v) return false;
+#ifdef FSSWITCH_TEST_NO_SEED
+  return false;   // bench: run the reboot-and-retry path
+#endif
   KeyVault::Entry* list = new KeyVault::Entry[MAX_ITEMS + MAX_KEEP];
   int ln = 0;
   for (int pass = 0; pass < 3; pass++) {   // the key first, then the settings, then the rest
