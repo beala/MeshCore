@@ -5,6 +5,8 @@
 #
 #   tools/flashsim/run.sh          # every case (a minute or two)
 #   tools/flashsim/run.sh v1|v2|fit
+#   tools/flashsim/run.sh pr2964   # upstream PR #2964's design; needs LFS_PR_DIR, the littlefs folder of
+#                                  # github.com/oltaco/Adafruit_nRF52_Arduino (branch lfs2-testing)
 set -e
 cd "$(dirname "$0")/../.."
 P=~/.platformio/packages
@@ -54,6 +56,12 @@ if [ "$what" = all ] || [ "$what" = v2 ]; then
   done
   echo "--- 10 pages (40 KB) for the stock bond folders:"
   $OUT/sim_v2_10pages ble trunc
+fi
+if [ "$what" = pr2964 ] || { [ "$what" = all ] && [ -n "$LFS_PR_DIR" ]; }; then
+  [ -f "$LFS_PR_DIR/lfs.c" ] || { echo "set LFS_PR_DIR to the PR's Adafruit_LittleFS/src/littlefs folder"; exit 1; }
+  $CC -I"$LFS_PR_DIR" tools/flashsim/sim_pr2964.c tools/flashsim/port.c "$LFS_PR_DIR/lfs.c" "$LFS_PR_DIR/lfs_util.c" -o $OUT/sim_pr2964
+  echo "=== upstream PR #2964 (littlefs 2, 4 KB ExtraFS, chunked contacts), torn cuts"
+  for s in extrafs internal repeater; do $OUT/sim_pr2964 $s; done
 fi
 if [ "$what" = all ] || [ "$what" = fit ]; then
   build_v1

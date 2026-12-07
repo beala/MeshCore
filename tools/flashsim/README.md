@@ -85,6 +85,26 @@ Percentages are shares of the cut points during the saves, not the chance of los
 - **Wear:** v1 erased page 0 about 3 times per settings save. On hardware, an ExtraFS companion
   erased page 0xD4000 17 times for 4 adverts. v2 spreads about 1 erase per save over the pages.
 
+## Upstream PR #2964 (`sim_pr2964`, 7 Dec 2026)
+
+[#2964](https://github.com/meshcore-dev/MeshCore/pull/2964) moves every filesystem to littlefs 2:
+- **ExtraFS** gets 4 KB blocks, written directly.
+- **Contacts** go in 14 chunk files of 25, each saved by writing a temp file and renaming it.
+- **Identity and prefs** move to ExtraFS or QSPI, with an identity backup left on InternalFS.
+
+`sim_pr2964` uses the PR's own littlefs and driver settings, with torn cuts.
+
+| Filesystem | Result |
+|---|---|
+| ExtraFS, full 350 contacts (22 of 25 blocks used) | 0 losses over 300 adverts (3,972 cut points); about 3 page erases per advert, spread out |
+| companion InternalFS (identity backup, bonds) | 50% format, 42% a bond file lost: the PR leaves it on 128 B blocks behind the page cache; the identity's main copy is on ExtraFS |
+| repeater InternalFS | 32% format, 56% prefs lost: the PR doesn't change `CommonCLI`, so repeaters keep the old risk |
+
+Read in the PR's code but not simulated: the switch to 4 KB blocks (`MigrateTo4K.cpp`).
+- It reads `/contacts3` and `/channels2` into RAM with `malloc`, formats, then writes them back.
+- If the `malloc` fails, they aren't kept; 350 contacts is 53 KB.
+- A cut between the format and the end of the write-back loses them.
+
 ## Not modelled
 
 - a cut during the journal's own recovery at boot;
