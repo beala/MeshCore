@@ -1,0 +1,92 @@
+# flashsim: power cuts against the nRF52 filesystems, on the PC
+
+nRF52 radios sometimes come back from a reset with a new key, the default name and default radio
+settings, or with no contacts. These programs show why, and test fixes before anything is flashed.
+
+Each one runs the real littlefs code against a model of the flash. It saves files the way the
+firmware does, cuts the power at every possible point, mounts again and checks every file.
+
+```
+tools/flashsim/run.sh        # everything, under a minute
+tools/flashsim/run.sh v1     # littlefs 1.7 as the firmware runs it, plus the journal
+tools/flashsim/run.sh v2     # littlefs 2.11 with 4 KB blocks
+tools/flashsim/run.sh fit    # does a second copy of the contacts file fit?
+```
+
+Builds go to `.pio/flashsim/`. The littlefs sources come from PlatformIO's packages:
+- version 1.7 from the MeshCore fork of the Adafruit nRF52 core, which is what the firmware builds;
+- version 2.11 from the Pico core.
+
+Build an nRF52 env and an RP2040 env once, or point `LFS1_DIR` / `LFS2_DIR` at the sources. The stock
+Adafruit core has littlefs 1.6, which also fails some renames; don't use it.
+
+## What goes wrong
+
+- The internal filesystems (InternalFS, 28 KB at 0xED000; ExtraFS, 100 KB at 0xD4000) use 128-byte
+  littlefs blocks. The chip erases 4 KB pages.
+- The core's flash cache (`InternalFileSytem/src/flash/flash_cache.c`) changes one block by erasing its
+  whole page and programming it back. That erases 31 neighbouring blocks littlefs thinks are untouched.
+- littlefs keeps its superblock (blocks 0/1) and root directory (2/3) in page 0, so most saves erase
+  all four copies at once.
+- A reset before the page is programmed back makes the next mount fail. `InternalFileSystem::begin()`
+  and `CustomLFS::begin()` then format without asking.
+- The saves also delete the file before writing it again (`FILE_O_WRITE` appends and never
+  truncates). So a reset mid-save loses that file even on perfect flash.
+
+Confirmed on hardware on 7 Dec 2026, on a XIAO nRF52840 with an SWD probe. gdb stopped the board on
+`fal_program(0xED000)`, where page 0 is already blank, and then a USB power cut or a plain reset:
+- **repeater:** new key, default name and radio settings;
+- **control** (stopped on `fal_erase` before the erase): nothing lost;
+- **companion keeping contacts in ExtraFS:** the automatic save after an advert, cut on page 0xD4000,
+  formatted ExtraFS: contacts and channels lost, key kept;
+- **companion keeping contacts on the QSPI chip:** cut halfway through the automatic contacts save,
+  all 253 contacts lost. That one is delete-then-write; the chip's 4 KB blocks match its erase size.
+
+## The cases
+
+`sim_v1` (littlefs 1.7):
+
+| `--device` | What it models |
+|---|---|
+| `cache` | the firmware today |
+| `journal` | spare-page journal under the cache: copy the page to a spare and log (page, CRC); erase and program the real page; boot finishes a cut copy |
+| `ideal` | flash that erases 128 B at a time: littlefs's own assumption |
+| `page4k` | 4 KB littlefs blocks (the files don't fit in 7) |
+
+- `--save remove|rename`: delete and write, as the firmware does; or write `.new` and rename it over.
+- `--order first|last`: settings file created before or after the other files. It moves its
+  directory entry to another page.
+- `--torn`: a cut leaves half a page programmed or an erase half done. Without it, the cut falls
+  between operations.
+
+`sim_v2 <usb|repeater|ble|ble-flat> <remove|trunc|rename>` (littlefs 2.11):
+- 4 KB blocks on a driver that writes words into erased flash, with no page cache. Cuts are torn.
+- The file sets were measured over SWD; `lsfs_v1` lists a dump.
+- `ble` adds the core's bond folders. `ble-flat` keeps the bond files in the root folder.
+
+`fit_v1` / `fit_v2`: whether the companion contacts file can be rewritten in the 100 KB ExtraFS.
+
+## Results (7 Dec 2026)
+
+Percentages are shares of the cut points during the saves, not the chance of loss per power cut.
+
+| Setup | Lost something | Mount fails → format |
+|---|---|---|
+| firmware today | 88% | 35% |
+| rename only | 46–48% (other files' pages erased too) | 0–24% |
+| journal + rename, torn or not | 0 | 0 |
+| v2, 4 KB blocks, trunc or rename | 0 (usb, repeater, ble-flat) | 0 |
+| v2, delete then write | 80–83% | 0 |
+
+- **v2 with the core's bond folders** doesn't fit in 7 pages: every folder is a 2-block pair. It
+  needs 10 pages, or bond files in the root folder.
+- **Second copy of the contacts file:** v1 fits up to about 238 contacts, v2 up to about 150–200.
+  A full 350 fits in neither.
+- **Wear:** v1 erased page 0 about 3 times per settings save. On hardware, an ExtraFS companion
+  erased page 0xD4000 17 times for 4 adverts. v2 spreads about 1 erase per save over the pages.
+
+## Not modelled
+
+- a cut during the journal's own recovery at boot;
+- erase or program operations that fail without a cut (the cache ignores their results);
+- moving existing radios from v1 to v2.
