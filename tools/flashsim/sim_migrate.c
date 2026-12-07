@@ -69,11 +69,11 @@ static int er(const struct lfs_config* c, lfs_block_t b) {
 static int sy(const struct lfs_config* c) { if (mode != 1) cache_flush(); return 0; }
 
 static struct lfs_config cfg; static lfs_t lfs;
-static int formatted;
+static int formatted, last_mount_err, last_migrate_err, verbose;
 static int begin(void) {   // InternalFileSystem::begin() in the PR's framework
   if (mode == 2) journal_recover();
-  if (lfs_mount(&lfs, &cfg) == 0) return 0;
-  if (lfs_migrate(&lfs, &cfg) == 0) { cache_flush(); if (lfs_mount(&lfs, &cfg) == 0) return 0; }
+  if ((last_mount_err = lfs_mount(&lfs, &cfg)) == 0) return 0;
+  if ((last_migrate_err = lfs_migrate(&lfs, &cfg)) == 0) { cache_flush(); if (lfs_mount(&lfs, &cfg) == 0) return 0; }
   cache_flush();
   memset(flash, 0xFF, PAGE * NP); cache_addr = INVALID; formatted = 1;
   lfs_format(&lfs, &cfg); cache_flush(); return lfs_mount(&lfs, &cfg);
@@ -106,6 +106,7 @@ static int lost_files(void) {
 
 int main(int argc, char** argv) {
   if (argc < 3) { fprintf(stderr, "usage: %s <v1 image> <cache|ideal|journal>\n", argv[0]); return 2; }
+  verbose = argc > 3;
   mode = !strcmp(argv[2], "ideal") ? 1 : !strcmp(argv[2], "journal") ? 2 : 0;
   static uint8_t image[PAGE * (NP + 2)]; memset(image, 0xFF, sizeof image);
   FILE* fi = fopen(argv[1], "rb"); if (!fi || fread(image, 1, PAGE * NP, fi) != PAGE * NP) { printf("can't read %s\n", argv[1]); return 1; } fclose(fi);
@@ -115,6 +116,11 @@ int main(int argc, char** argv) {
   memcpy(flash, image, sizeof flash); cache_addr = INVALID; steps = 0; formatted = 0;
   if (begin() || formatted) { printf("clean upgrade failed\n"); return 1; }
   long total = steps; snapshot("/"); lfs_unmount(&lfs);
+  int orig_bad = 0;   // mkimg_v1 fills file n with bytes (i*7 + strlen(n)): check the clean switch kept them
+  if (strstr(argv[1], "repeater_v1")) for (int k = 0; k < nf; k++) for (int i = 0; i < sizes[k]; i++)
+    if (data[k][i] != (uint8_t)(i * 7 + strlen(names[k]))) { orig_bad++; break; }
+  if (getenv("DUMP_V2")) { FILE* fo = fopen(getenv("DUMP_V2"), "wb"); fwrite(flash, 1, PAGE * NP, fo); fclose(fo); }
+  if (orig_bad) printf("   clean switch changed %d files\n", orig_bad);
   printf("upgrade of %s (%s): %d files, %ld cut points\n", argv[1], argv[2], nf, total);
 
   long ok = 0, fmt = 0, lost = 0, refmt = 0;
@@ -123,7 +129,10 @@ int main(int argc, char** argv) {
     steps = 0; cut_at = n; cutting = 1;
     if (!setjmp(jb)) begin();
     cutting = 0; cache_addr = INVALID; memset(&lfs, 0, sizeof lfs);
-    if (begin()) { fmt++; continue; }
+    last_mount_err = last_migrate_err = 0;
+    int b = begin();
+    if (verbose) printf("   cut %2ld: second boot mount %d, migrate %d%s\n", n, last_mount_err, last_migrate_err, formatted ? " -> format" : "");
+    if (b) { fmt++; continue; }
     int l = lost_files(); lfs_unmount(&lfs);
     if (formatted) { fmt++; continue; }
     if (l) lost++; else ok++;

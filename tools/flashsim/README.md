@@ -114,7 +114,12 @@ Percentages are shares of the cut points during the saves, not the chance of los
 
 The percentages are shares of cut points during the switch, not of radios: the switch takes a second or two, once per radio.
 
-`lfs_migrate` isn't power-safe even on ideal flash. littlefs's own comment where it overwrites the old root says "Unfortunately if this fails there is not much we can do". A journal under the page cache doesn't help.
+`lfs_migrate` isn't power-safe even on ideal flash.
+- Run again after a cut (`sim_migrate <image> ideal v` prints each case), it fails with `LFS_ERR_EXIST` at its duplicate-name check (`lfs.c:5828`).
+- The new folder from the first attempt already holds the entries it copied, so `begin()` formats.
+- A journal under the page cache doesn't help.
+- An uncut switch keeps every file byte for byte, checked against `mkimg_v1`'s contents with asserts on.
+- littlefs 1 can't mount the result (`DUMP_V2=<file>`, then `lsfs_v1 <file>`), so older firmware formats it.
 
 Read in the PR's code but not simulated: the switch to 4 KB blocks (`MigrateTo4K.cpp`).
 - It reads `/contacts3` and `/channels2` into RAM with `malloc`, formats, then writes them back.
