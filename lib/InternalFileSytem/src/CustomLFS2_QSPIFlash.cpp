@@ -380,7 +380,11 @@ bool CustomLFS2_QSPIFlash::begin(uint8_t sck_pin, uint8_t csn_pin, uint8_t io0_p
 
   // mount failed, try to migrate from LFS1
   QSPI_LOG("CustomLFS2_QSPIFlash: Mount failed, attempting to migrate from LFSv1 to LFSv2...");
+#ifdef LFS_MIGRATE
   int lfs_err = lfs_migrate(&_lfs, &_lfs_config);
+#else
+  int lfs_err = LFS_ERR_CORRUPT;
+#endif
   if (lfs_err == LFS_ERR_OK) {
       QSPI_LOG("CustomLFS2_QSPIFlash: Migration successful, attempting to mount...");
       if (Adafruit_LittleFS::begin(&_lfs_config)) {

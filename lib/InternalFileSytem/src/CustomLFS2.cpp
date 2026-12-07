@@ -324,7 +324,11 @@ int CustomLFS2::migrate(void)
   // _lfs_config must be set up with the correct flash callbacks
   // and block size matching the existing v1 filesystem.
   // returns LFS_ERR_OK (0) on success, negative LFS error code on failure.
+#ifdef LFS_MIGRATE
   return lfs_migrate(&_lfs, &_lfs_config);
+#else
+  return LFS_ERR_INVAL;   // not built in (lfs.h: QSPI builds only)
+#endif
 }
 
 bool CustomLFS2::formatRegion(void)

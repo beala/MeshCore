@@ -8,6 +8,12 @@
 #ifndef LFS_H
 #define LFS_H
 
+// beala: lfs_migrate (littlefs 1 -> 2 in place) only where it's used, the QSPI flash chip's filesystem
+// (CustomLFS2_QSPIFlash); it is several KB the other builds go without
+#if defined(QSPIFLASH) && !defined(LFS_MIGRATE)
+#define LFS_MIGRATE
+#endif
+
 #include "lfs_util.h"
 
 #ifdef __cplusplus
