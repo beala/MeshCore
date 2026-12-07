@@ -369,6 +369,25 @@ These compound, so they are best fixed together.
 - **Confirm:** `uptime` after `meter on` on a release build; find the deep frames with the stack-usage
   output (`-fstack-usage`) for the prefs save and the JSON writer.
 
+### 40. `get crypto` can write past its reply buffer
+
+- **Where:** `get crypto` in `MyMesh::handleCommand` (`examples/companion_radio/MyMesh.cpp`, about line
+  3039). *fork*, **traced** (by arithmetic, not run).
+- **What:** the reply is built with unbounded `sprintf`. A channel entry (up to 31 bytes: ` ch39 `, 16 of
+  the name, `: v2only,`) is added while fewer than 100 bytes are written, so the list can end at 130.
+  Then ` N contact(s) on v2 or v2only (others legacy)` adds up to 47 and a terminator: about 178 bytes.
+  The app's command path gives it `reply_buf[166]` (163 after an `xx|` prefix), and a command over the
+  mesh 164.
+- **Sets it off:** four or more channels with long names set to v2 or v2only, then `get crypto` from the
+  app or site.
+- **Cost:** about 12 to 15 bytes written past `reply_buf` into the members after it in `MyMesh`
+  (`app_target_ver`, the `sign_data` pointer). Inside the object, so AddressSanitizer does not see it.
+- **Confirm:** a companion test or `fuzz_companion` seed with five channels named 16+ bytes on v2only,
+  checking the bytes after `reply_buf`.
+- **Fix idea:** `snprintf` with the 160-byte cap `uptime` uses, and stop adding channels when the tail
+  no longer fits. The other `get crypto` and `set crypto` replies print a 32-byte name into the same
+  buffers and fit.
+
 ## More costs of the contacts save
 
 Additions to "Companions wear out their flash saving contacts" in [ideas.md](ideas.md).

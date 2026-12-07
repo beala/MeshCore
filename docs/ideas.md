@@ -4,6 +4,11 @@ Things worth doing that aren't being done yet. Each entry says what the problem 
 the options with what they cost, and where to start, so it can be picked up cold. Newest first. When one
 is built, move its write-up to that feature's doc and delete it here.
 
+## Blocking names, keys and phrases on a companion (Dec 2026)
+
+Designed and the open questions answered, not built. The whole plan is in
+[blocking_plan.md](blocking_plan.md).
+
 ## Companions wear out their flash saving contacts (Dec 2026)
 
 **The problem.** A companion rewrites its whole contacts file a few seconds after every advert it hears
@@ -87,6 +92,50 @@ external flash).
 - To see what fills an image: run `nm -S --size-sort` on `firmware.elf` and attribute each symbol to the
   object file under `.pio/build/<env>` that defines it. On the T1 the Ed25519 library is 56 KB, TFT_eSPI
   41 KB, RadioLib 29 KB, TinyUSB 27 KB.
+
+## RAM held by features that aren't running (Dec 2026)
+
+Every feature's memory is reserved at build time and held whether or not the feature is in use. Measured
+6 Dec on the MeshTracker X1 Bluetooth companion with `nm -S --size-sort` on `firmware.elf`: 183.7 KB of
+the 232 KB the application gets is fixed (77%), which leaves 49.6 KB for the heap. The 4 KB loop stack and
+Bluetooth's buffers come out of that; how much is left while running has not been measured on the X1 (on
+the XIAO in November the heap peaked at 25 KB).
+
+What the optional features hold on that build (their tables in the mesh object plus their own fixed
+buffers; member sizes from `ptype/o class MyMesh` in gdb on a build with `-g`):
+
+| Feature | RAM held |
+|---|---|
+| Clone copy (`static clonelink::Session xfer`, `MyMeshClone.cpp`) | 7.5 KB |
+| Aircraft (`_planes[48]`, UAT buffers) | 6.1 KB |
+| Airport weather (`_metar_seen[96]`, three fixed buffers in `MyMeshMetar.cpp`) | 4.2 KB |
+| Meters (`_meter_seen[40]`) | 1.6 KB |
+| Meshtastic channel (`meshtastic::Receiver _mt`) | 1.5 KB |
+| Weather sensors (`wxsensor::Tracker _wx`) | 1.1 KB |
+| Total | about 22 KB |
+
+**Plan: one shared block.** Only one listening feature runs at a time, and a clone copy pauses whichever
+it is (`MyMeshListens.cpp`: `listenOthersOff`, `pauseListens`). So reserve one fixed block the size of the
+biggest user (clone, 7.5 KB); the feature that is on builds its state in it, and turning it off or
+switching hands the block over. Saves about 14.5 KB whatever is on or off.
+
+- No dynamic allocation, so no out-of-memory path and no fragmentation.
+- One owner check, kept in `MyMeshListens.cpp`, which already knows which feature is on.
+- About 110 places in five files (`MyMeshAircraft`, `Weather`, `Metar`, `Meters`, `Meshtastic`) reach these
+  tables directly and would go through the block.
+- Behaviour change: a feature's lists empty when it is switched off or another takes over, and a clone
+  copy while aircraft is on empties the plane list. Check first how long the weather-sensor tracker
+  takes to relearn its sensors.
+- Not in the group: damaged-packet repair (about 2.7 KB) and the frequency fingerprint table (0.4 KB)
+  run alongside normal mesh traffic.
+
+Looked at and not chosen: each feature allocating when turned on and freeing when turned off. It saves
+the full 22 KB with everything off, but every feature needs a "couldn't get memory" answer, every access
+a check, and the pool it draws on (49.6 KB) is shared with Bluetooth and the loop stack, so repeated
+on/off can fragment it.
+
+- The mesh object is 138 KB of the total: contacts (350), the offline message queue (256) and channels
+  (40) on the big builds. Those sizes are build flags per board.
 
 ## Clock correction (Dec 2026)
 
