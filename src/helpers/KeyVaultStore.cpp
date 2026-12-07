@@ -12,8 +12,14 @@
 using namespace Adafruit_LittleFS_Namespace;
 
 extern uint32_t __etext, __data_start__, __data_end__;   // the linker's: program end, initialised data
+extern uint32_t __keyvault_base __attribute__((weak));   // only the QSPI companions' linker script sets it
 
 namespace keyvault {
+
+uint32_t base() {
+  uint32_t b = (uint32_t) &__keyvault_base;
+  return b ? b : KEYVAULT_BASE;
+}
 
 namespace {
 
@@ -49,7 +55,7 @@ struct LfsFiles : KeyVault::Files {
 };
 
 NrfFlash flash;
-KeyVault vault(flash, KEYVAULT_BASE, KEYVAULT_COPY_SIZE);
+KeyVault vault(flash, base(), KEYVAULT_COPY_SIZE);
 LfsFiles files;
 const KeyVault::Entry* entries = NULL;
 int num_entries = 0;
@@ -74,9 +80,14 @@ void saveNow() {
 
 }  // namespace
 
+KeyVault* early() {
+  uint32_t end = (uint32_t) &__etext + ((uint32_t) &__data_end__ - (uint32_t) &__data_start__);
+  return end <= base() ? &vault : NULL;
+}
+
 void begin(void* fs0, void* fs1, const KeyVault::Entry* list, int n) {
   program_end = (uint32_t) &__etext + ((uint32_t) &__data_end__ - (uint32_t) &__data_start__);
-  on = program_end <= KEYVAULT_BASE;
+  on = program_end <= base();
   if (!on) return;
   files.fs[0] = (Adafruit_LittleFS*) fs0;
   files.fs[1] = (Adafruit_LittleFS*) fs1;
@@ -111,8 +122,8 @@ void wipe() {
 
 void report(char* reply, size_t max) {
   if (!on) {
-    snprintf(reply, max, "> off: the program reaches 0x%lX, past the vault at 0x%X", (unsigned long) program_end,
-             KEYVAULT_BASE);
+    snprintf(reply, max, "> off: the program reaches 0x%lX, past the vault at 0x%lX", (unsigned long) program_end,
+             (unsigned long) base());
     return;
   }
   uint32_t seq = vault.seq();
