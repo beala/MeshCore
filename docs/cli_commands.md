@@ -226,6 +226,18 @@ Flags stay set until the node reboots or `clear stats` is run.
 - `> off: the program reaches …` means this build's program runs into the vault's flash, so it isn't used (a build with a linker script from outside this repository).
 - A factory reset (`erase`) clears the copy first, so the old key doesn't come back.
 
+### Filesystem switch - how the move to littlefs 2 went (nRF52)
+**Usage:**
+- `get fs`
+
+**Reply:** `> InternalFS 0xD4000: copied (5 files)`
+
+- Firmware from this release on keeps its files with littlefs 2 in 4 KB blocks, which a power cut in the middle of a save can't break (older firmware's 128-byte blocks could, and the radio then lost its key and settings). The first boot after the update moves the files over once. See `docs/littlefs2_plan.md`.
+- On a repeater, room server or sensor the files move to a new place (0xD4000) and the old one is erased only after they're all copied: `copied`. A cut while it runs just starts it again at the next boot.
+- `no switch` means there was nothing to move at this boot (it was done before, or the radio was new).
+- `switch FAILED` or `no room to switch` mean the files couldn't all be brought over: the key and settings came back from the key vault (`get vault`).
+- Going back to firmware older than this release formats the filesystem and loses the key and settings, unless that firmware has the key vault.
+
 ### Begin capture of rx log to node storage
 **Usage:** `log start`
 

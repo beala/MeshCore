@@ -18,7 +18,7 @@ bool KeyVault::readHeader(int copy, Header& h) {
 
 int KeyVault::newest(Header* out) {
   Header a, b;
-  bool va = readHeader(0, a), vb = readHeader(1, b);
+  bool va = readHeader(0, a), vb = _copies == 2 && readHeader(1, b);
   int pick = -1;
   if (va && vb) pick = (b.seq > a.seq) ? 1 : 0;
   else if (va) pick = 0;
@@ -82,7 +82,7 @@ int KeyVault::save(Files& files, const Entry* list, int n) {
   if (cur_copy >= 0 && cur.len == len && cur.crc == crc) return 0;   // already saved
 
   // pass 2: write the other copy, the header last
-  int target = cur_copy == 0 ? 1 : 0;
+  int target = (cur_copy == 0 && _copies == 2) ? 1 : 0;
   uint32_t addr = copyAddr(target), off = 0;
   for (int i = 0; i < n; i++) {
     uint32_t entry_len; int32_t data_len;
@@ -157,9 +157,31 @@ int KeyVault::find(uint8_t fs, const char* path, const uint8_t** data) {
   return -1;
 }
 
+int KeyVault::forEach(EntryFn fn, void* ctx) {
+  Header h;
+  int copy = newest(&h);
+  if (copy < 0) return 0;
+  const uint8_t* p = _flash.map(copyAddr(copy));
+  uint32_t off = 0;
+  int n = 0;
+  while (off + 4 <= h.len) {
+    uint8_t fs = p[off], plen = p[off + 1];
+    uint32_t dlen = (uint32_t) p[off + 2] | ((uint32_t) p[off + 3] << 8);
+    uint32_t entry_len = (4 + plen + dlen + 3) & ~3u;
+    if (plen == 0 || plen > MAX_PATH || off + entry_len > h.len) break;
+    char path[MAX_PATH + 1];
+    memcpy(path, p + off + 4, plen);
+    path[plen] = 0;
+    n++;
+    if (!fn(ctx, fs, path, p + off + 4 + plen, dlen)) break;
+    off += entry_len;
+  }
+  return n;
+}
+
 void KeyVault::wipe() {
   static const uint8_t zero[HEADER_SIZE] = { 0 };
-  for (int copy = 0; copy < 2; copy++) {
+  for (int copy = 0; copy < _copies; copy++) {
     Header h;
     memcpy(&h, _flash.map(copyAddr(copy) + _size - HEADER_SIZE), sizeof(h));
     if (h.magic == MAGIC) _flash.write(copyAddr(copy) + _size - HEADER_SIZE, zero, sizeof(zero));

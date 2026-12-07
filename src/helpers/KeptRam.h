@@ -33,7 +33,8 @@ namespace keptram {
   enum { TIME_AT = 0,        TIME_ROOM = 32,
          CRASH_AT = 32,      CRASH_ROOM = 64,
          REBOOT_TS_AT = 96,  REBOOT_TS_ROOM = 32,
-         FLASH_WEAR_AT = 128, FLASH_WEAR_ROOM = 384 };   // ends at 512: the other half is the gap
+         FLASH_WEAR_AT = 128, FLASH_WEAR_ROOM = 384,
+         FS_SWITCH_AT = 512, FS_SWITCH_ROOM = 16 };   // ends at 528: the rest is the gap
 
   inline char* base() { return (char*)((uintptr_t)__HeapLimit - KEPT_RAM_SIZE); }
 }

@@ -175,6 +175,58 @@ TEST(KeyVault, CopiesTakeTurns) {
   EXPECT_EQ(v.seq(), 4u);
 }
 
+TEST(KeyVault, OneCopyStagesAndIsGoneAfterACut) {
+  // the littlefs 2 switch's stage: one copy over the whole space; a cut mid-save leaves no copy, never a
+  // wrong one
+  long total;
+  {
+    CutFlash flash; KeyVault v(flash, CutFlash::BASE, CutFlash::SIZE, 1); MemFiles files;
+    fill(files, 'a'); flash.ops = 0;
+    EXPECT_EQ(v.save(files, LIST, 3), 1);
+    total = flash.ops;
+    EXPECT_EQ(v.seq(), 1u);
+    fill(files, 'b');
+    EXPECT_EQ(v.save(files, LIST, 3), 1);   // one copy: written over
+    EXPECT_EQ(v.seq(), 2u);
+    MemFiles back;
+    EXPECT_EQ(v.restoreMissing(back), 3);
+    EXPECT_EQ(back.fs[0]["/_main.id"], std::string(96, 'b'));
+    v.wipe();
+    EXPECT_EQ(v.seq(), 0u);
+  }
+  for (long n = 0; n < total; n++) {
+    CutFlash flash; KeyVault v(flash, CutFlash::BASE, CutFlash::SIZE, 1); MemFiles files;
+    fill(files, 'a'); flash.ops = 0; flash.cut_at = n;
+    v.save(files, LIST, 3);
+    flash.cut = false; flash.cut_at = -1; flash.cache_addr = 0xFFFFFFFF;
+    MemFiles back;
+    int got = v.restoreMissing(back);
+    EXPECT_TRUE(got == 0 || (got == 3 && back.fs[0]["/_main.id"] == std::string(96, 'a'))) << "cut " << n;
+  }
+}
+
+TEST(KeyVault, ForEachInOrderAndStops) {
+  CutFlash flash; KeyVault v(flash, CutFlash::BASE, 0x2000); MemFiles files;
+  fill(files, 'a');
+  v.save(files, LIST, 3);
+  struct Seen { std::vector<std::string> paths; std::vector<uint32_t> lens; int stop_after; };
+  Seen seen = { {}, {}, 99 };
+  auto fn = [](void* ctx, uint8_t fs, const char* path, const uint8_t* data, uint32_t len) {
+    Seen* s = (Seen*) ctx;
+    s->paths.push_back(std::to_string(fs) + path);
+    s->lens.push_back(len);
+    (void) data;
+    return (int) s->paths.size() < s->stop_after;
+  };
+  EXPECT_EQ(v.forEach(fn, &seen), 3);
+  EXPECT_EQ(seen.paths, (std::vector<std::string>{ "0/_main.id", "0/prefs.json", "1/channels2" }));
+  EXPECT_EQ(seen.lens, (std::vector<uint32_t>{ 96, 1700, 2720 }));
+  Seen two = { {}, {}, 2 };
+  EXPECT_EQ(v.forEach(fn, &two), 2);
+  KeyVault empty_v(flash, CutFlash::BASE + 0x4000, 0x2000);   // nothing there
+  (void) empty_v;
+}
+
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

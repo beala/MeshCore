@@ -2,6 +2,8 @@
 #include <Arduino.h>
 #include "CommonCLI.h"
 #include "KeyVaultStore.h"
+#include "SafeSave.h"
+#include "FsSwitch.h"
 #include "TxtDataHelpers.h"
 #include "AdvertDataHelpers.h"
 #include "TxtDataHelpers.h"
@@ -143,21 +145,13 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy 
 }
 
 bool CommonCLI::savePrefs(FILESYSTEM* fs) {
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  fs->remove("/prefs.json");
-  File file = fs->open("/prefs.json", FILE_O_WRITE);
-#elif defined(RP2040_PLATFORM)
-  File file = fs->open("/prefs.json", "w");
-#else
-  File file = fs->open("/prefs.json", "w", true);
-#endif
-  if (file) {
-    bool success = _prefs->saveSerial(file);
-    file.close();
-    if (success) keyvault::changed();
-    return success;
-  }
-  return false;
+  char tmp[SAFESAVE_TMP_LEN];
+  File file = safesave::open(fs, "/prefs.json", tmp);
+  if (!file) return false;
+  bool success = _prefs->saveSerial(file);
+  success = safesave::close(fs, file, "/prefs.json", tmp, success);
+  if (success) keyvault::changed();
+  return success;
 }
 
 #define MIN_LOCAL_ADVERT_INTERVAL   60
@@ -698,6 +692,8 @@ void CommonCLI::handleGetCmd(uint32_t sender_timestamp, char* command, char* rep
     flashwear::report(reply, 140);
   } else if (strcmp(config, "vault") == 0) {   // the spare copy of the key and settings
     keyvault::report(reply, 140);
+  } else if (strcmp(config, "fs") == 0) {   // how the switch to littlefs 2 went at boot
+    fsswitch::report(reply, 160);
   } else
 #endif
   if (memcmp(config, "allow.read.only", 15) == 0) {

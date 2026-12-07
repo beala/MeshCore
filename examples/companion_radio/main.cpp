@@ -1,3 +1,4 @@
+#include <helpers/FsSwitch.h>
 #include <helpers/FlashWear.h>
 #include <Arduino.h>   // needed for PlatformIO
 #include <helpers/EntropyPool.h>
@@ -84,18 +85,18 @@ MultiSerialInterface interface_manager;
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   #include <InternalFileSystem.h>
   #if defined(QSPIFLASH)
-    #pragma GCC diagnostic push   // the library hides CustomLFS::begin() (-Woverloaded-virtual)
+    #pragma GCC diagnostic push   // the library hides Adafruit_LittleFS::begin() (-Woverloaded-virtual)
     #pragma GCC diagnostic ignored "-Woverloaded-virtual"
-    #include <CustomLFS_QSPIFlash.h>
+    #include <CustomLFS2_QSPIFlash.h>
     #pragma GCC diagnostic pop
     DataStore store(InternalFS, QSPIFlash, rtc_clock);
   #else
     #if defined(EXTRAFS)
-      #pragma GCC diagnostic push   // the library hides CustomLFS::begin() (-Woverloaded-virtual)
+      #pragma GCC diagnostic push   // the library hides Adafruit_LittleFS::begin() (-Woverloaded-virtual)
       #pragma GCC diagnostic ignored "-Woverloaded-virtual"
-      #include <CustomLFS.h>
+      #include <CustomLFS2.h>
       #pragma GCC diagnostic pop
-      CustomLFS ExtraFS(0xD4000, 0x19000, 128);
+      CustomLFS2 ExtraFS(0xD4000, 0x19000, 4096);
       DataStore store(InternalFS, ExtraFS, rtc_clock);
     #else
       DataStore store(InternalFS, rtc_clock);
@@ -175,7 +176,12 @@ void setup() {
     }
   #else
   #if defined(EXTRAFS)
-      ExtraFS.begin();
+      {   // brings littlefs 1 over at the first boot (FsSwitch.h), staging in the still-empty contact table
+        size_t scratch_len;
+        uint8_t* scratch = the_mesh.lendContactTable(scratch_len);
+        fsswitch::beginExtra(ExtraFS, scratch, scratch_len);
+        the_mesh.returnContactTable();
+      }
   #endif
   #endif
   #if defined(NRF52_PLATFORM)   // count what the filesystems write ('get flash.wear')

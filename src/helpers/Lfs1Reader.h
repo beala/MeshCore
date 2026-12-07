@@ -35,6 +35,7 @@ private:
     uint32_t rev, size;    // size: bit 31 = the folder continues in tail
     uint32_t tail[2];
     uint32_t off;
+    uint32_t hops = 0;     // tails followed: a corrupt image can loop them
   };
   struct Entry {
     uint8_t type, elen, alen, nlen;

@@ -2,6 +2,14 @@
 #include "SensorMesh.h"
 #include <helpers/EntropyPool.h>
 
+#if defined(NRF52_PLATFORM)
+  #include <InternalFileSystem.h>
+  // InternalFS at 0xD4000, 100 KB (littlefs 2, 4 KB blocks); the old littlefs 1 at 0xED000 is brought
+  // over once at boot (src/helpers/FsSwitch.h). The companion keeps the library's 0xED000.
+  extern "C" const uint32_t internalfs_location[2] = { 0xD4000, 0x19000 };
+#endif
+
+
 class MyMesh : public SensorMesh {
 public:
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables)

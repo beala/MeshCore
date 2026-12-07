@@ -12,7 +12,10 @@ static const KeyVault::Entry VAULT_FILES[] = {
 };
 #endif
 
-#if defined(EXTRAFS) || defined(QSPIFLASH)
+#if defined(NRF52_PLATFORM) && (defined(EXTRAFS) || defined(QSPIFLASH))
+  // littlefs 2 rewrites a file from the changed byte to its end: keep the advert copies to 2 blocks
+  #define MAX_BLOBRECS 40
+#elif defined(EXTRAFS) || defined(QSPIFLASH)
   #define MAX_BLOBRECS 100
 #else
   #define MAX_BLOBRECS 20
@@ -57,6 +60,42 @@ static File openWrite(FILESYSTEM* fs, const char* filename) {
   static uint32_t _ContactsChannelsTotalBlocks = 0;
 #endif
 
+#if defined(NRF52_PLATFORM)
+// A whole-file save that a cut can't leave half done: write <name>.tmp, then rename it over <name>
+// (littlefs 2 replaces the old file in the same commit). Leftover .tmp files are removed at boot.
+static bool saveAtomic(FILESYSTEM* fs, const char* filename, bool (*write)(File& f, void* ctx), void* ctx) {
+  char tmp[40];
+  int n = snprintf(tmp, sizeof(tmp), "%s.tmp", filename);
+  if (n <= 0 || n >= (int) sizeof(tmp)) return false;
+  File f = openWrite(fs, tmp);
+  if (!f) return false;
+  bool ok = write(f, ctx);
+  f.close();
+  if (ok) ok = fs->rename(tmp, filename);
+  if (!ok) fs->remove(tmp);
+  return ok;
+}
+
+static void removeTemps(FILESYSTEM* fs) {
+  if (!fs) return;
+  char names[8][40];
+  int n = 0;
+  File dir = fs->open("/", FILE_O_READ);
+  if (!dir) return;
+  File f(*fs);
+  while (n < 8 && (f = dir.openNextFile(FILE_O_READ))) {
+    const char* name = f.name();
+    size_t l = strlen(name);
+    if (!f.isDirectory() && l > 4 && l < sizeof(names[0]) - 1 && strcmp(name + l - 4, ".tmp") == 0) {
+      snprintf(names[n++], sizeof(names[0]), "/%s", name);
+    }
+    f.close();
+  }
+  dir.close();
+  for (int i = 0; i < n; i++) fs->remove(names[i]);
+}
+#endif
+
 void DataStore::begin() {
 #if defined(RP2040_PLATFORM)
   identity_store.begin();
@@ -64,6 +103,11 @@ void DataStore::begin() {
 
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   _ContactsChannelsTotalBlocks = _getContactsChannelsFS()->_getFS()->cfg->block_count;
+  #if defined(NRF52_PLATFORM)
+  memset(_chunk_sig, 0, sizeof(_chunk_sig));
+  removeTemps(_fs);   // saves a cut cut short (saveAtomic)
+  if (_fsExtra) removeTemps(_fsExtra);
+  #endif
   checkAdvBlobFile();
   #if defined(EXTRAFS) || defined(QSPIFLASH)
   migrateToSecondaryFS();
@@ -85,14 +129,14 @@ void DataStore::begin() {
   #include <LittleFS.h>
 #elif defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   #if defined(QSPIFLASH)
-    #pragma GCC diagnostic push   // the library hides CustomLFS::begin() (-Woverloaded-virtual)
+    #pragma GCC diagnostic push   // the library hides Adafruit_LittleFS::begin() (-Woverloaded-virtual)
     #pragma GCC diagnostic ignored "-Woverloaded-virtual"
-    #include <CustomLFS_QSPIFlash.h>
+    #include <CustomLFS2_QSPIFlash.h>
     #pragma GCC diagnostic pop
   #elif defined(EXTRAFS)
-    #pragma GCC diagnostic push   // the library hides CustomLFS::begin() (-Woverloaded-virtual)
+    #pragma GCC diagnostic push   // the library hides Adafruit_LittleFS::begin() (-Woverloaded-virtual)
     #pragma GCC diagnostic ignored "-Woverloaded-virtual"
-    #include <CustomLFS.h>
+    #include <CustomLFS2.h>
     #pragma GCC diagnostic pop
   #else 
     #include <InternalFileSystem.h>
@@ -112,7 +156,11 @@ int _countLfsBlock(void *p, lfs_block_t block){
 
 lfs_ssize_t _getLfsUsedBlockCount(FILESYSTEM* fs) {
   lfs_size_t size = 0;
+#if defined(NRF52_PLATFORM)
+  int err = lfs_fs_traverse(fs->_getFS(), _countLfsBlock, &size);   // littlefs 2
+#else
   int err = lfs_traverse(fs->_getFS(), _countLfsBlock, &size);
+#endif
   if (err) {
     MESH_DEBUG_PRINTLN("ERROR: lfs_traverse() error: %d", err);
     return 0;
@@ -189,7 +237,9 @@ File DataStore::openWriteFile(FILESYSTEM* fs, const char* filename) {
 }
 
 bool DataStore::renameFile(FILESYSTEM* fs, const char* from, const char* to) {
-  if (fs->exists(to)) fs->remove(to);
+#if !defined(NRF52_PLATFORM)
+  if (fs->exists(to)) fs->remove(to);   // littlefs 2 (nRF52) replaces 'to' in the same commit
+#endif
   return fs->rename(from, to);
 }
 
@@ -290,6 +340,11 @@ int DataStore::readFile(const char* filename, uint8_t* buf, int maxlen) {
 }
 
 bool DataStore::savePrefs(NodePrefs& _prefs) {
+#if defined(NRF52_PLATFORM)
+  bool success = saveAtomic(_fs, "/prefs.json", [](File& f, void* ctx) { return ((NodePrefs*) ctx)->saveSerial(f); }, &_prefs);
+  if (success) keyvault::changed();
+  return success;
+#else
   File file = openWrite(_fs, "/prefs.json");
   if (file) {
     bool success = _prefs.saveSerial(file);
@@ -298,9 +353,285 @@ bool DataStore::savePrefs(NodePrefs& _prefs) {
     return success;
   }
   return false;
+#endif
 }
 
 void DataStore::loadContacts(DataStoreHost* host) {
+#if defined(NRF52_PLATFORM)
+  convertLegacyContacts();
+  loadContactChunks(host);
+#else
+  loadContactsLegacy(host);
+#endif
+}
+
+void DataStore::saveContacts(DataStoreHost* host, bool (*filter)(const ContactInfo& c)) {
+#if defined(NRF52_PLATFORM)
+  saveContactChunks(host, filter);
+#else
+  saveContactsLegacy(host, filter);
+#endif
+}
+
+#if defined(NRF52_PLATFORM)
+// ---- contacts as chunk files (helpers/ContactChunks.h) ----
+
+static bool readExact(File& f, uint8_t* buf, uint32_t len) { return f.read(buf, len) == (int) len; }
+
+// Writes chunk 'chunk' with 'count' records got from rec(i, buf), via a temp file and a rename.
+static bool writeChunk(FILESYSTEM* fs, int chunk, const ChunkHeader& h, int count,
+                       bool (*rec)(void* ctx, int i, uint8_t* buf), void* ctx) {
+  char name[24], tmp[28];
+  contactchunks::chunkName(name, sizeof(name), chunk);
+  snprintf(tmp, sizeof(tmp), "%s.tmp", name);
+  File f = openWrite(fs, tmp);
+  if (!f) return false;
+  static const uint8_t zero[CONTACT_RECORD_SIZE] = { 0 };
+  uint8_t r[CONTACT_RECORD_SIZE];
+  bool ok = f.write((const uint8_t*) &h, sizeof(h)) == sizeof(h);
+  for (int i = 0; ok && i < SLOTS_PER_CHUNK; i++) {
+    if (i < count) ok = rec(ctx, i, r) && f.write(r, sizeof(r)) == sizeof(r);
+    else ok = f.write(zero, sizeof(zero)) == sizeof(zero);
+  }
+  f.close();
+  if (ok) ok = fs->rename(tmp, name);
+  if (!ok) fs->remove(tmp);
+  return ok;
+}
+
+static void headerFor(ChunkHeader& h, int chunk, int count, bool (*rec)(void* ctx, int i, uint8_t* buf), void* ctx) {
+  memset(&h, 0, sizeof(h));
+  h.magic = CHUNK_MAGIC;
+  h.version = CHUNK_VERSION;
+  h.chunk_index = (uint8_t) chunk;
+  h.valid_count = (uint8_t) count;
+  for (int i = 0; i < SLOTS_PER_CHUNK; i++) h.tombstones[i] = i < count ? 0 : 1;
+  contactchunks::Hasher hs;
+  hs.add((const uint8_t*) &h, sizeof(h));
+  static const uint8_t zero[CONTACT_RECORD_SIZE] = { 0 };
+  uint8_t r[CONTACT_RECORD_SIZE];
+  for (int i = 0; i < SLOTS_PER_CHUNK; i++) {
+    if (i < count && rec(ctx, i, r)) hs.add(r, sizeof(r));
+    else hs.add(zero, sizeof(zero));
+  }
+  hs.finish(h.sha256);
+}
+
+// An old monolithic /contacts3 (left by lfs_migrate on QSPI flash, or by a clone copy) becomes chunks,
+// from its end: each chunk is written, then the file is cut short by the records it took, so the two
+// never need room for a whole second copy. A cut on the way leaves records in both places at worst;
+// loading drops the duplicates (MyMesh::onContactLoaded).
+struct LegacyRecs { File* f; uint32_t first; };
+static bool legacyRec(void* ctx, int i, uint8_t* buf) {
+  LegacyRecs* l = (LegacyRecs*) ctx;
+  return l->f->seek((l->first + (uint32_t) i) * CONTACT_RECORD_SIZE) && readExact(*l->f, buf, CONTACT_RECORD_SIZE);
+}
+
+void DataStore::convertLegacyContacts() {
+  FILESYSTEM* fs = _getContactsChannelsFS();
+  while (fs->exists("/contacts3")) {
+    File f = fs->open("/contacts3", FILE_O_WRITE);   // read and cut
+    if (!f) return;
+    uint32_t recs = f.size() / CONTACT_RECORD_SIZE;
+    if (recs == 0) { f.close(); fs->remove("/contacts3"); return; }
+    int chunk = (int) ((recs - 1) / SLOTS_PER_CHUNK);
+    if (chunk >= MAX_CHUNKS) {   // more than 350 (never written so): drop the excess
+      f.truncate(MAX_CHUNKS * SLOTS_PER_CHUNK * CONTACT_RECORD_SIZE);
+      f.close();
+      continue;
+    }
+    LegacyRecs l = { &f, (uint32_t) chunk * SLOTS_PER_CHUNK };
+    int count = (int) (recs - l.first);
+    ChunkHeader h;
+    headerFor(h, chunk, count, legacyRec, &l);
+    bool ok = writeChunk(fs, chunk, h, count, legacyRec, &l);
+    if (ok) ok = f.truncate(l.first * CONTACT_RECORD_SIZE);
+    f.close();
+    if (!ok) return;   // the rest stays in /contacts3 and is tried again next boot
+    if (chunk == 0) fs->remove("/contacts3");
+  }
+}
+
+void DataStore::removeContactChunks() {
+  FILESYSTEM* fs = _getContactsChannelsFS();
+  for (int k = 0; k < MAX_CHUNKS; k++) {
+    char name[24];
+    contactchunks::chunkName(name, sizeof(name), k);
+    if (fs->exists(name)) fs->remove(name);
+  }
+  memset(_chunk_sig, 0, sizeof(_chunk_sig));
+}
+
+void DataStore::loadContactChunks(DataStoreHost* host) {
+  FILESYSTEM* fs = _getContactsChannelsFS();
+  memset(_chunk_sig, 0, sizeof(_chunk_sig));
+  bool full = false;
+  for (int k = 0; k < MAX_CHUNKS && !full; k++) {
+    char name[24];
+    contactchunks::chunkName(name, sizeof(name), k);
+    if (!fs->exists(name)) continue;
+    File f = openRead(fs, name);
+    if (!f) continue;
+    // pass 1: check the header and the hash, a record at a time
+    ChunkHeader h;
+    bool ok = f.size() == CHUNK_FILE_SIZE && readExact(f, (uint8_t*) &h, sizeof(h));
+    ok = ok && h.magic == CHUNK_MAGIC && h.version == CHUNK_VERSION && h.chunk_index == k;
+    uint8_t want[32];
+    if (ok) {
+      int n = 0;
+      for (int i = 0; i < SLOTS_PER_CHUNK; i++) if (h.tombstones[i] == 0) n++;
+      ok = n == h.valid_count;
+      memcpy(want, h.sha256, 32);
+      memset(h.sha256, 0, 32);
+    }
+    uint8_t r[CONTACT_RECORD_SIZE];
+    if (ok) {
+      contactchunks::Hasher hs;
+      hs.add((const uint8_t*) &h, sizeof(h));
+      for (int i = 0; ok && i < SLOTS_PER_CHUNK; i++) {
+        ok = readExact(f, r, sizeof(r));
+        hs.add(r, sizeof(r));
+      }
+      uint8_t got[32];
+      hs.finish(got);
+      ok = ok && memcmp(want, got, 32) == 0;
+    }
+    // pass 2: the contacts
+    if (ok) {
+      memcpy(_chunk_sig[k], want, sizeof(_chunk_sig[k]));
+      for (int i = 0; i < SLOTS_PER_CHUNK && !full; i++) {
+        if (h.tombstones[i] != 0) continue;
+        if (!f.seek((uint32_t) (i + 1) * CONTACT_RECORD_SIZE) || !readExact(f, r, sizeof(r))) break;
+        ContactInfo c = ContactInfo();
+        contactchunks::fromRecord(r, c);
+        if (!host->onContactLoaded(c)) full = true;
+      }
+    } else {
+      MESH_DEBUG_PRINTLN("loadContacts: chunk %d doesn't check out, skipped", k);
+    }
+    f.close();
+  }
+}
+
+// the save's contacts, as records: host index 'from' on, those 'filter' keeps
+struct SaveRecs {
+  DataStoreHost* host;
+  bool (*filter)(const ContactInfo& c);
+  uint32_t from;   // host index of the chunk's first contact
+  int cached = -1;
+  uint32_t cached_idx = 0;
+};
+static bool saveRec(void* ctx, int i, uint8_t* buf) {
+  SaveRecs* s = (SaveRecs*) ctx;
+  // walk forward from the chunk's start (or from the last record found, when i follows it)
+  uint32_t idx = s->from;
+  int seen = 0;
+  if (s->cached >= 0 && s->cached <= i) { idx = s->cached_idx; seen = s->cached; }
+  ContactInfo c;
+  while (s->host->getContactForSave(idx, c)) {
+    if (!s->filter || s->filter(c)) {
+      if (seen == i) {
+        contactchunks::toRecord(c, buf);
+        s->cached = i;
+        s->cached_idx = idx;
+        return true;
+      }
+      seen++;
+    }
+    idx++;
+  }
+  return false;
+}
+
+// Whether a contact of the new chunk k+1 is in chunk k on disk now: it moved toward the back (a contact
+// before it became saveable), so chunk k+1 must be written before chunk k, or a cut between the two
+// writes would leave it in neither.
+static bool movedBack(FILESYSTEM* fs, int k, const SaveRecs& next, int next_count) {
+  char name[24];
+  contactchunks::chunkName(name, sizeof(name), k);
+  File f = fs->open(name, FILE_O_READ);
+  if (!f) return false;
+  uint8_t old_keys[SLOTS_PER_CHUNK][8];
+  int n = 0;
+  ChunkHeader h;
+  if (f.size() == CHUNK_FILE_SIZE && readExact(f, (uint8_t*) &h, sizeof(h))) {
+    for (int i = 0; i < SLOTS_PER_CHUNK; i++) {
+      uint8_t r[CONTACT_RECORD_SIZE];
+      if (!readExact(f, r, sizeof(r))) break;
+      if (h.tombstones[i] == 0) memcpy(old_keys[n++], r, 8);   // the public key's first 8 bytes
+    }
+  }
+  f.close();
+  SaveRecs s = next;
+  s.cached = -1;
+  for (int i = 0; i < next_count; i++) {
+    uint8_t r[CONTACT_RECORD_SIZE];
+    if (!saveRec(&s, i, r)) break;
+    for (int o = 0; o < n; o++) if (memcmp(old_keys[o], r, 8) == 0) return true;
+  }
+  return false;
+}
+
+void DataStore::saveContactChunks(DataStoreHost* host, bool (*filter)(const ContactInfo& c)) {
+  FILESYSTEM* fs = _getContactsChannelsFS();
+  // the new layout: where each chunk's contacts start in the host's list, and how many
+  SaveRecs chunk[MAX_CHUNKS];
+  int count[MAX_CHUNKS];
+  int chunks = 0;
+  uint32_t idx = 0;
+  while (chunks < MAX_CHUNKS) {
+    int n = 0;
+    uint32_t next = idx;
+    ContactInfo c;
+    while (n < SLOTS_PER_CHUNK && host->getContactForSave(next, c)) {
+      if (!filter || filter(c)) n++;
+      next++;
+    }
+    while (host->getContactForSave(next, c) && filter && !filter(c)) next++;   // what the filter left out
+    if (n == 0) break;
+    chunk[chunks].host = host;
+    chunk[chunks].filter = filter;
+    chunk[chunks].from = idx;
+    count[chunks++] = n;
+    idx = next;
+  }
+  // which chunks changed
+  ChunkHeader hdr[MAX_CHUNKS];
+  bool changed[MAX_CHUNKS];
+  for (int k = 0; k < chunks; k++) {
+    headerFor(hdr[k], k, count[k], saveRec, &chunk[k]);
+    char name[24];
+    contactchunks::chunkName(name, sizeof(name), k);
+    changed[k] = memcmp(_chunk_sig[k], hdr[k].sha256, sizeof(_chunk_sig[k])) != 0 || !fs->exists(name);
+  }
+  // the order: first to last, except that a run of chunks whose contacts moved toward the back goes last
+  // to first (see movedBack), so a cut anywhere leaves every contact in at least one chunk
+  int k = 0;
+  while (k < chunks) {
+    int m = k;
+    while (m + 1 < chunks && changed[m] && changed[m + 1] && movedBack(fs, m, chunk[m + 1], count[m + 1])) m++;
+    for (int j = m; j >= k; j--) {
+      if (!changed[j]) continue;
+      chunk[j].cached = -1;
+      if (writeChunk(fs, j, hdr[j], count[j], saveRec, &chunk[j])) memcpy(_chunk_sig[j], hdr[j].sha256, sizeof(_chunk_sig[j]));
+      else memset(_chunk_sig[j], 0, sizeof(_chunk_sig[j]));
+    }
+    k = m + 1;
+  }
+  for (k = chunks; k < MAX_CHUNKS; k++) {   // the list got shorter: these contacts are in earlier chunks now
+    char name[24];
+    contactchunks::chunkName(name, sizeof(name), k);
+    if (fs->exists(name)) fs->remove(name);
+    memset(_chunk_sig[k], 0, sizeof(_chunk_sig[k]));
+  }
+}
+#endif
+
+#if !defined(NRF52_PLATFORM)
+void DataStore::removeContactChunks() {}
+#endif
+
+void DataStore::loadContactsLegacy(DataStoreHost* host) {
 File file = openRead(_getContactsChannelsFS(), "/contacts3");
     if (file) {
       bool full = false;
@@ -331,7 +662,7 @@ File file = openRead(_getContactsChannelsFS(), "/contacts3");
     }
 }
 
-void DataStore::saveContacts(DataStoreHost* host, bool (*filter)(const ContactInfo& c)) {
+void DataStore::saveContactsLegacy(DataStoreHost* host, bool (*filter)(const ContactInfo& c)) {
   File file = openWrite(_getContactsChannelsFS(), "/contacts3");
   if (file) {
     uint32_t idx = 0;
@@ -389,25 +720,35 @@ void DataStore::loadChannels(DataStoreHost* host) {
     }
 }
 
+static bool writeChannels(File& file, void* ctx) {
+  DataStoreHost* host = (DataStoreHost*) ctx;
+  uint8_t channel_idx = 0;
+  ChannelDetails ch;
+  uint8_t unused[4];
+  memset(unused, 0, 4);
+
+  while (host->getChannelForSave(channel_idx, ch)) {
+    bool success = (file.write(unused, 4) == 4);
+    success = success && (file.write((uint8_t *)ch.name, 32) == 32);
+    success = success && (file.write((uint8_t *)ch.channel.secret, 32) == 32);
+
+    if (!success) return false; // write failed
+    channel_idx++;
+  }
+  return true;
+}
+
 void DataStore::saveChannels(DataStoreHost* host) {
+#if defined(NRF52_PLATFORM)
+  if (saveAtomic(_getContactsChannelsFS(), "/channels2", writeChannels, host)) keyvault::changed();
+#else
   File file = openWrite(_getContactsChannelsFS(), "/channels2");
   if (file) {
-    uint8_t channel_idx = 0;
-    ChannelDetails ch;
-    uint8_t unused[4];
-    memset(unused, 0, 4);
-
-    while (host->getChannelForSave(channel_idx, ch)) {
-      bool success = (file.write(unused, 4) == 4);
-      success = success && (file.write((uint8_t *)ch.name, 32) == 32);
-      success = success && (file.write((uint8_t *)ch.channel.secret, 32) == 32);
-
-      if (!success) break; // write failed
-      channel_idx++;
-    }
+    writeChannels(file, host);
     file.close();
     keyvault::changed();
   }
+#endif
 }
 
 // Encryption policies are written alternately to two files, so a failed or interrupted write

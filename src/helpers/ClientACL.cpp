@@ -1,4 +1,5 @@
 #include "ClientACL.h"
+#include "SafeSave.h"
 
 static File openWrite(FILESYSTEM* _fs, const char* filename) {
   #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
@@ -55,7 +56,9 @@ bool ClientACL::saveStamps() {
   }
   file.close();
   if (!success) return false;   // the old file stays
-  if (_fs->exists(STAMPS_FILE)) _fs->remove(STAMPS_FILE);
+#if !defined(NRF52_PLATFORM)
+  if (_fs->exists(STAMPS_FILE)) _fs->remove(STAMPS_FILE);   // littlefs 2 (nRF52) replaces it in the rename
+#endif
   return _fs->rename(STAMPS_NEW, STAMPS_FILE);
 }
 
@@ -109,8 +112,10 @@ void ClientACL::load(FILESYSTEM* fs, const mesh::LocalIdentity& self_id) {
 
 void ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
   _fs = fs;
-  File file = openWrite(_fs, "/s_contacts");
+  char tmp[SAFESAVE_TMP_LEN];
+  File file = safesave::open(_fs, "/s_contacts", tmp);
   if (file) {
+    bool all = true;
     uint8_t unused[2];
     memset(unused, 0, sizeof(unused));
 
@@ -126,9 +131,9 @@ void ClientACL::save(FILESYSTEM* fs, bool (*filter)(ClientInfo*)) {
       success = success && (file.write(c->out_path, 64) == 64);
       success = success && (file.write(c->shared_secret, PUB_KEY_SIZE) == PUB_KEY_SIZE);
 
-      if (!success) break; // write failed
+      if (!success) { all = false; break; } // write failed
     }
-    file.close();
+    safesave::close(_fs, file, "/s_contacts", tmp, all);   // on failure the old list stays
   }
 }
 

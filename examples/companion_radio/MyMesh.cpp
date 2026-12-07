@@ -1,5 +1,6 @@
 #include <helpers/FlashWear.h>
 #include <helpers/KeyVaultStore.h>
+#include <helpers/FsSwitch.h>
 #include "MyMesh.h"
 #include <helpers/ConsoleName.h>
 #include <helpers/KeptRam.h>
@@ -2723,12 +2724,12 @@ void MyMesh::handleCmdFrame(size_t len) {
   }
 }
 
-static bool save_filter(const ContactInfo& c) {
+bool MyMesh::contactSaveFilter(const ContactInfo& c) {
   return c.type != ADV_TYPE_NONE;   // don't save the transient/anon entries
 }
 
 void MyMesh::saveContacts() {
-  _store->saveContacts(this, save_filter);
+  _store->saveContacts(this, contactSaveFilter);
   contacts_times_due = 0;   // this save carries the timestamps too
 }
 
@@ -3320,6 +3321,10 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
   if (strcmp(command, "get vault") == 0) {   // the spare copy of the key, settings and channels
     keyvault::report(reply, 140);
+    return true;
+  }
+  if (strcmp(command, "get fs") == 0) {   // how the switch to littlefs 2 went at boot
+    fsswitch::report(reply, 160);
     return true;
   }
 #endif

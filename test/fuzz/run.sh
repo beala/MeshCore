@@ -12,10 +12,11 @@ test/fuzz/build.sh
 mkdir -p .pio/fuzz/findings .pio/fuzz/corpus_cli .pio/fuzz/corpus_mesh .pio/fuzz/seeds_mesh \
   .pio/fuzz/corpus_meshtastic .pio/fuzz/seeds_meshtastic \
   .pio/fuzz/corpus_wxsensor .pio/fuzz/corpus_uat .pio/fuzz/corpus_fisb .pio/fuzz/corpus_meters .pio/fuzz/corpus_clone .pio/fuzz/corpus_damaged .pio/fuzz/corpus_geo .pio/fuzz/corpus_block \
-  .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion
+  .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion .pio/fuzz/corpus_lfs1 .pio/fuzz/seeds_lfs1
 FUZZ_WRITE_SEEDS=.pio/fuzz/seeds_mesh .pio/fuzz/fuzz_mesh
 FUZZ_WRITE_SEEDS=.pio/fuzz/seeds_meshtastic .pio/fuzz/fuzz_meshtastic
 FUZZ_WRITE_SEEDS=.pio/fuzz/seeds_companion .pio/fuzz/fuzz_companion
+FUZZ_WRITE_SEEDS=.pio/fuzz/seeds_lfs1 .pio/fuzz/fuzz_lfs1 -runs=0 .pio/fuzz/seeds_lfs1 > /dev/null 2>&1
 .pio/fuzz/check_companion_block > .pio/fuzz/check_companion_block.log 2>&1 || {
   cat .pio/fuzz/check_companion_block.log; echo "check_companion_block failed"; exit 1; }
 echo "check_companion_block: $(tail -1 .pio/fuzz/check_companion_block.log)"
@@ -51,6 +52,7 @@ run meters -max_len=64 .pio/fuzz/corpus_meters
 run clone -max_len=2000 .pio/fuzz/corpus_clone
 run damaged -max_len=300 .pio/fuzz/corpus_damaged test/fuzz/regress/damaged   # inputs that found bugs: replayed first
 run geo -max_len=400 .pio/fuzz/corpus_geo
+run lfs1 -max_len=28672 .pio/fuzz/corpus_lfs1 .pio/fuzz/seeds_lfs1
 run block -dict=test/fuzz/cli.dict -max_len=600 .pio/fuzz/corpus_block
 run companion -dict=test/fuzz/cli.dict -max_len=2000 -timeout=10 .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion
 wait

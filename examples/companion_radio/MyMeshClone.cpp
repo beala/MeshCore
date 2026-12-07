@@ -111,6 +111,7 @@ struct CloneFiles : clonelink::Files {
 
   int32_t fileSize(uint8_t id) override {
     if (id == CF_IDENTITY) return xfer_identity_len;
+    if (id == CF_CONTACTS) return mesh->contactsStreamSize();   // from RAM: nRF52 keeps chunks on disk
     const char* n = name(id);
     if (!n || !fsFor(id)->exists(n)) return -1;
     File f = mesh->_store->openRead(fsFor(id), n);
@@ -125,6 +126,7 @@ struct CloneFiles : clonelink::Files {
       memcpy(buf, &xfer_identity[off], len);
       return len;
     }
+    if (id == CF_CONTACTS) return mesh->contactsStreamRead(off, buf, len);
     if (cur_id != id) {
       close();
       const char* n = name(id);
@@ -355,6 +357,32 @@ void MyMesh::cloneFinish() {
   xfer.reset();
 }
 
+// The contacts as /contacts3 records (helpers/ContactChunks.h), the ones saveContacts() keeps, in order.
+int32_t MyMesh::contactsStreamSize() {
+  ContactInfo c;
+  int32_t n = 0;
+  for (uint32_t idx = 0; getContactForSave(idx, c); idx++) if (contactSaveFilter(c)) n++;
+  return n * CONTACT_RECORD_SIZE;
+}
+
+int MyMesh::contactsStreamRead(uint32_t off, uint8_t* buf, int len) {
+  ContactInfo c;
+  uint8_t rec[CONTACT_RECORD_SIZE];
+  uint32_t want = off / CONTACT_RECORD_SIZE, seen = 0;
+  int done = 0;
+  for (uint32_t idx = 0; done < len && getContactForSave(idx, c); idx++) {
+    if (!contactSaveFilter(c)) continue;
+    if (seen++ < want) continue;
+    contactchunks::toRecord(c, rec);
+    uint32_t from = (off + (uint32_t) done) % CONTACT_RECORD_SIZE;
+    int take = (int) (CONTACT_RECORD_SIZE - from);
+    if (take > len - done) take = len - done;
+    memcpy(buf + done, rec + from, (size_t) take);
+    done += take;
+  }
+  return done > 0 ? done : -1;
+}
+
 // receiver: the copy checked out. Replace this radio's files with it, keeping what belongs to this
 // board (transmit power, receiver gains, BLE PIN, GPS) and its own clone tag; it becomes a backup.
 bool MyMesh::cloneCommit() {
@@ -370,6 +398,7 @@ bool MyMesh::cloneCommit() {
   uint32_t tag = _prefs.clone.tag;
 
   bool ok = true;
+  _store->removeContactChunks();   // nRF52: the copy's /contacts3 replaces them, as chunks at the next boot
   for (uint8_t fid : CLONE_IDS) {
     if (fid == CF_IDENTITY) continue;
     FILESYSTEM* fs = xfer_files.fsFor(fid);

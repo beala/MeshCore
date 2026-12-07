@@ -700,11 +700,28 @@ Radio parameters are common to all roles and handled by `CommonRadioPrefs`.
 
 **Reply:** `> copy 7, 3940 of 8176 B, 0 files restored at boot`
 
-- The companion keeps a spare copy of its key, its settings and its channels in its own flash, outside the filesystems (0xD0000–0xD3FFF). Contacts aren't in it.
+- The companion keeps a spare copy of its key, its settings and its channels in its own flash, outside the filesystems (0xD0000–0xD3FFF; 0xE9000–0xECFFF on the AB XIAO LR2021 companions, which keep contacts on their flash chip). Contacts aren't in it.
 - If a power cut in the middle of a save leaves a filesystem that has to be formatted, those files come back at the next boot, before the key is read. `files restored at boot` says how many came back this time.
 - The copy number goes up each time it's saved. A new key is copied at once; settings and channel changes within the hour. `, save waiting` means a change isn't in the copy yet.
 - `> off: the program reaches …` means this build's program runs into the vault's flash, so it isn't used.
 - A factory reset clears the copy first, so the old key doesn't come back.
+
+nRF52 only.
+
+---
+
+#### Show how the move to littlefs 2 went
+**Usage:**
+- `get fs`
+
+**Reply:** `> InternalFS 0xED000: switched (3 files); ExtraFS 0xD4000: switched (2 files, 230 contacts)`
+
+- Firmware from this release on keeps its files with littlefs 2 in 4 KB blocks, which a power cut in the middle of a save can't break (older firmware's 128-byte blocks could, and the companion then lost its key, settings or contacts). The first boot after the update moves each filesystem over once. See `docs/littlefs2_plan.md`.
+- The files are first copied somewhere safe (spare flash above the program, or on boards with little of it, RAM), then the filesystem is formatted and they're written back. A cut before the format just starts again; a cut during the write-back writes back again at the next boot (`switch finished`). The key, settings and channels also go into the key vault first.
+- `staged in RAM` means a cut during that boot's write-back would have lost the contacts (the key, settings and channels come back from the vault). `left behind` counts contacts that didn't fit anywhere; they come back from adverts.
+- Contacts are stored as chunk files of 25 (`/contacts3_00` …), each saved whole, and the advert copies (`/adv_blobs`) start again empty, keeping the latest 40.
+- `no switch` means there was nothing to move at this boot.
+- Going back to firmware older than this release formats the filesystems and loses everything, unless that firmware has the key vault (then the key, settings and channels come back).
 
 nRF52 only.
 

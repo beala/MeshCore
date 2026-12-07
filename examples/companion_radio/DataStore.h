@@ -5,6 +5,7 @@
 #include <helpers/ChannelDetails.h>
 #include <helpers/CompanionNodePrefs.h>
 #include <helpers/CryptoPolicyTable.h>
+#include <helpers/ContactChunks.h>
 
 class DataStoreHost {
 public:
@@ -21,6 +22,14 @@ class DataStore {
   IdentityStore identity_store;
 
   void loadPrefsInt(const char *filename, NodePrefs& prefs);
+  void loadContactsLegacy(DataStoreHost* host);
+  void saveContactsLegacy(DataStoreHost* host, bool (*filter)(const ContactInfo& c));
+#if defined(NRF52_PLATFORM)
+  uint8_t _chunk_sig[MAX_CHUNKS][8];   // the start of each contacts chunk's hash, as last loaded or written
+  void convertLegacyContacts();
+  void loadContactChunks(DataStoreHost* host);
+  void saveContactChunks(DataStoreHost* host, bool (*filter)(const ContactInfo& c));
+#endif
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   void checkAdvBlobFile();
 #endif
@@ -38,6 +47,7 @@ public:
   bool savePrefs(NodePrefs& prefs);
   void loadContacts(DataStoreHost* host);
   void saveContacts(DataStoreHost* host, bool (*filter)(const ContactInfo& c) = NULL);
+  void removeContactChunks();   // nRF52: before a clone copy's /contacts3 takes their place
   void loadChannels(DataStoreHost* host);
   void saveChannels(DataStoreHost* host);
   bool loadCryptoPolicies(CryptoPolicyTable& table, uint32_t& seq);
