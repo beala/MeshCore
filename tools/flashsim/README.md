@@ -117,7 +117,9 @@ The percentages are shares of cut points during the switch, not of radios: the s
 `lfs_migrate` isn't power-safe even on ideal flash.
 - Run again after a cut (`sim_migrate <image> ideal v` prints each case), it fails with `LFS_ERR_EXIST` at its duplicate-name check (`lfs.c:5828`).
 - The new folder from the first attempt already holds the entries it copied, so `begin()` formats.
+- The retry gets the same new folder blocks, {6,5}, and finds `_main.id` already there. 16 of 21 mid-switch cut points format; the other 5 finish.
 - A journal under the page cache doesn't help.
+- On 4 KB blocks (build both with `-DBS=4096 -DNB=16`, like the X1's QSPI filesystem), all 20 cut points kept every file.
 - An uncut switch keeps every file byte for byte, checked against `mkimg_v1`'s contents with asserts on.
 - littlefs 1 can't mount the result (`DUMP_V2=<file>`, then `lsfs_v1 <file>`), so older firmware formats it.
 

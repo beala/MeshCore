@@ -14,7 +14,13 @@
 #include "lfs.h"
 
 #define PAGE 4096
-#define NP 7
+#ifndef BS
+#define BS 128     // block size: 128 = InternalFS; 4096 with NB 16 = a QSPI-like filesystem (use ideal)
+#endif
+#ifndef NB
+#define NB 224
+#endif
+#define NP (BS * NB / PAGE)
 #define SPARE (PAGE * NP)
 #define TLOG (PAGE * (NP + 1))
 static uint8_t flash[PAGE * (NP + 2)];
@@ -59,13 +65,13 @@ static void cache_write(uint32_t d, const uint8_t* s, uint32_t len) {
     memcpy(cache_buf + off, s, n); s += n; len -= n; d += n; }
 }
 static int rd(const struct lfs_config* c, lfs_block_t b, lfs_off_t o, void* buf, lfs_size_t sz) {
-  if (b >= 224) return LFS_ERR_CORRUPT; uint8_t* d = buf; uint32_t a = b * 128 + o;
+  if (b >= NB) return LFS_ERR_CORRUPT; uint8_t* d = buf; uint32_t a = b * BS + o;
   for (lfs_size_t i = 0; i < sz; i++, a++) d[i] = (mode != 1 && cache_addr != INVALID && a >= cache_addr && a < cache_addr + PAGE) ? cache_buf[a - cache_addr] : flash[a];
   return 0; }
 static int pr(const struct lfs_config* c, lfs_block_t b, lfs_off_t o, const void* buf, lfs_size_t sz) {
-  if (mode == 1) phys_prog(b * 128 + o, buf, sz); else cache_write(b * 128 + o, buf, sz); return 0; }
+  if (mode == 1) phys_prog(b * BS + o, buf, sz); else cache_write(b * BS + o, buf, sz); return 0; }
 static int er(const struct lfs_config* c, lfs_block_t b) {
-  if (mode == 1) phys_erase(b * 128, 128); else { uint8_t ff[128]; memset(ff, 0xFF, 128); cache_write(b * 128, ff, 128); } return 0; }
+  if (mode == 1) phys_erase(b * BS, BS); else { static uint8_t ff[BS]; memset(ff, 0xFF, BS); cache_write(b * BS, ff, BS); } return 0; }
 static int sy(const struct lfs_config* c) { if (mode != 1) cache_flush(); return 0; }
 
 static struct lfs_config cfg; static lfs_t lfs;
@@ -111,7 +117,7 @@ int main(int argc, char** argv) {
   static uint8_t image[PAGE * (NP + 2)]; memset(image, 0xFF, sizeof image);
   FILE* fi = fopen(argv[1], "rb"); if (!fi || fread(image, 1, PAGE * NP, fi) != PAGE * NP) { printf("can't read %s\n", argv[1]); return 1; } fclose(fi);
   cfg.read = rd; cfg.prog = pr; cfg.erase = er; cfg.sync = sy;
-  cfg.read_size = cfg.prog_size = cfg.cache_size = cfg.block_size = 128; cfg.block_count = 224; cfg.lookahead_size = 32; cfg.block_cycles = 512;
+  cfg.read_size = cfg.prog_size = cfg.cache_size = 128; cfg.block_size = BS; cfg.block_count = NB; cfg.lookahead_size = 32; cfg.block_cycles = 512;
 
   memcpy(flash, image, sizeof flash); cache_addr = INVALID; steps = 0; formatted = 0;
   if (begin() || formatted) { printf("clean upgrade failed\n"); return 1; }

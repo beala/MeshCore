@@ -31,19 +31,24 @@ nRF52 radios lose their key, settings and contacts when power is cut mid-save. [
 | Companion InternalFS (key backup, Bluetooth bonds) | Still 128 B blocks behind the page cache: 50% of cuts during a bond write format it | [SIM] |
 | Repeater, room server, sensor | `CommonCLI` untouched: 32% format, 56% lose prefs. Today's risk, unchanged. | [SIM] |
 | QSPI (X1) | A failed mount formats; the key's main copy lives there under the PR. The InternalFS backup brings it back. | [CODE] |
-| **The switch, InternalFS** | The framework runs `lfs_migrate` in place, and `InternalFS.begin()` is the first thing `setup()` does, while the key is only on InternalFS. 72% (companion) to 91% (repeater) of cut points during it format, and the key is lost. Even on ideal flash it's 43–67%. | [SIM] |
+| **The switch, InternalFS** | The framework runs `lfs_migrate` in place. `setup()` calls it right after the ExtraFS switch (`migrateTo4kBlocks`), while the key is only on InternalFS. 72% (companion) to 91% (repeater) of cut points during it format, and the key is lost. Even on ideal flash it's 43–67%. | [SIM] |
 | **The switch, ExtraFS** | `MigrateTo4K` `malloc`s the whole contacts file (350 × 152 B = 53 KB). If that fails it formats anyway: **contacts silently gone**. A fluxcore XIAO has about 53 KB of heap in all [HW, Nov]. A cut between that format and the write-back loses them too. | [CODE] |
 | Going back to older firmware | littlefs 1 can't mount the upgraded image [SIM], so `begin()` formats [HW]. **The key is lost.** | [SIM]+[HW] |
+| The switch, QSPI (X1) | Already 4 KB blocks under v1, so only `lfs_migrate` runs: all 20 cut points kept every file (small file set). | [SIM] |
 | ESP32, RP2040 | The chunk format is common code, so the PR changes their contact files too. ESP32 removes then renames (SPIFFS has no atomic rename). | [CODE] |
 
-**Why `lfs_migrate` can't be retried.** When it's run again after a cut, it fails with `LFS_ERR_EXIST` at its duplicate-name check (`lfs.c:5828`). The new folder the first attempt started already holds the entries it copied, so `begin()` formats. [SIM, with asserts on]
-- So it isn't a one-off weak step: a half-done switch can't be finished at all.
-- A clean, uncut switch keeps every file byte for byte. [SIM]
+**Why `lfs_migrate` rarely recovers on 128 B blocks.** On ideal flash, 16 of the 21 cut points in the middle of the switch end in a format. [SIM, with asserts on]
+- The retry gets the same new folder blocks, {6,5}, finds `_main.id` already copied there by the first attempt, and stops with `LFS_ERR_EXIST` at `lfs.c:5828`. `begin()` then formats.
+- An uncut switch keeps every file byte for byte. [SIM]
 
-**Wear.** The worst ExtraFS page gets 0.27 erases per save round against about 4 today, about 15 times less. [SIM]
-- At about 850 contact saves a day, that page reaches its 10,000-erase rating in about 43 days. [EST]
-- Today's firmware would get there about 15 times sooner at the same rate. Saves are batched, so the real rate is likely lower, but it hasn't been measured.
-- So fewer contact writes stays in the plan, as phase 3.
+**Wear is a problem today.** The T1, a fluxcore companion on the real mesh, measured 7 Dec with `get flash.wear`: [HW]
+- 11,219 page erases in 18.7 h, about 14,400 a day;
+- the worst page is 0xD4000, ExtraFS page 0, at 2,760 a day, which passes its 10,000-erase rating in about 4 days.
+
+Under the PR the worst page gets 0.27 erases per save round against about 4 today, about 15 times less. [SIM]
+- At the T1's rate (about 690 contact saves a day, from 2,760 ÷ 4), that's about 190 a day, or about 54 days to the rating. [EST]
+- littlefs 2 moves a metadata pair after 512 erases (`block_cycles`), which should spread that further. That isn't in the 300-round run.
+- Either way, fewer contact saves is needed now and doesn't depend on littlefs, so it's phase 1 below.
 
 In short, the PR makes the steady state safe on companions. Its one-time switch puts every radio's key at risk at the first boot.
 
@@ -57,15 +62,18 @@ Keep two raw flash pages outside every filesystem, at **0xD2000–0xD3FFF on eve
 
 **What it holds:** each page carries a CRC-checked copy of the key and settings (about 1.2 KB) and the channels (about 2.7 KB). The pages take turns, A then B, so a cut while writing one leaves the other.
 
-**Written** when any of these happen:
-- the key or settings change, which is rare (the clock and admin stamps don't go here);
-- a factory reset;
-- a new key;
-- a clone receive.
+**Written:**
+- at boot, when it's missing or differs from a good key and settings file (so existing radios fill it on the first boot);
+- when the key or settings change, which is rare (the clock and admin stamps don't go here);
+- on a factory reset, a new key, or a clone receive, so the old key can't come back.
 
-Each rewrites the vault, so the old key can't come back.
+It's written only when the bytes differ.
 
-**Read** at boot when the key file is missing or unreadable, to restore the key and settings.
+**Read** at boot when the key file is missing or unreadable, to restore the key and settings. This runs before the firmware would make a new key.
+
+It also holds the switch's state (change 2): an "in progress" flag, a boot counter and a done marker. No filesystem is writable while the switch runs.
+
+A full chip erase from the flasher wipes it, which is intended.
 
 It doesn't depend on littlefs, so it ships first, in a littlefs 1 release:
 - it fixes "lost my key and settings" for every radio straight away;
@@ -84,20 +92,23 @@ Don't use `lfs_migrate`, and don't `malloc`. Add a small read-only littlefs 1 re
 
 **First boot**, both filesystems straight to 4 KB blocks, one switch for each radio (see change 3):
 
-1. If v2 mounts, there's nothing to do.
-2. Stage what's about to be formatted:
+1. If the vault's done marker is set, there's nothing to do. Don't go by whether v2 mounts: after a cut in step 4, v2 mounts with the write-back unfinished.
+2. Set "in progress" in the vault.
+3. Stage what's about to be formatted:
    - Key, settings and channels go into the vault, checked by reading back.
    - Repeaters, room servers and sensors (no ExtraFS in use) copy the whole 28 KB InternalFS image into the unused ExtraFS region first. Every later step reads from that copy, so a cut anywhere just restarts the switch.
    - Companions with ExtraFS:
-     - contacts go into the contact table already in RAM, through the normal loader;
+     - contacts go into the contact table already in RAM, through the normal loader. If there's room, they're also copied raw into the free app flash above the image, with a CRC. The T1 had about 72 KB there in Nov [EST]. With that copy they have a staged copy too;
+     - `/crypto_pa` and `/crypto_pb` (2 × 1.2 KB) go into RAM, or with the contacts in that raw copy;
      - InternalFS's small files (bonds, block lists, `find_allow`, clock files) are copied onto the new ExtraFS before InternalFS is formatted;
      - ExtraFS goes first.
    - Companions with QSPI: the InternalFS files are copied to QSPI before InternalFS is formatted.
-3. If a read fails, don't format. Count the failure in `flash.wear` and boot read-only. After 3 boots like that, format and restore from the vault (key, settings, channels); the rest is lost.
-4. Format with 4 KB blocks and write everything back through the normal save paths.
-5. Write a done marker, then delete the staged copies.
+   - Companions with QSPI: the InternalFS files are copied to QSPI before InternalFS is formatted. QSPI itself keeps the PR's `lfs_migrate`, which simulated safe at 4 KB blocks.
+4. If a read fails, don't format. Count the failure in `flash.wear` and boot read-only. The boot counter is in the vault: after 3 such boots, format and restore from the vault (key, settings, channels), and the rest is lost.
+5. Format with 4 KB blocks, and write everything back through the normal save paths from the staged copies.
+6. Set the done marker in the vault, then delete the staged copies.
 
-**What a cut can still cost:** on companions, the contacts, if it falls in the few seconds of step 4, once per radio. They come back from adverts and the phone app. Everything else has a staged copy.
+**What a cut can still cost:** on a companion with no room for the raw contacts copy, the contacts and crypto policies, if the cut falls in the few seconds of step 5, once per radio. Contacts come back from adverts. Everything else has a staged copy.
 
 **Gates:**
 - [SIM] the reader, prototyped in flashsim against the two v1 images;
@@ -141,14 +152,15 @@ Either way, InternalFS is switched only once.
 
 ## Phases
 
+Downgrades to firmware without the vault lose the key after phase 2. The flasher site should warn about that.
+
 Every phase needs its flashsim cases and an SWD cut test on the probe XIAO before it ships.
 
 | Phase | What | Ships as | Stop if |
 |---|---|---|---|
 | 0 | Measure and prototype. Flash and RAM cost of the PR branch against upstream `dev`. Free heap at boot. Dual-bank OTA against the vault address. Bond and app-connect writes with a phone. InternalFS 4 KB fit with fluxcore's files. The v1 reader and the switch in flashsim. | nothing | flash cost is more than the tightest build's headroom; OTA touches the vault pages; the switch sim loses anything but contacts in step 4 |
-| 1 | Key vault (change 1) on littlefs 1 | a normal release | — |
+| 1 | Key vault (change 1) and fewer contact saves (`docs/ideas.md` A/B, measured with `flash.wear` before and after), both on littlefs 1 | normal releases | — |
 | 2 | Framework fork with littlefs 2 for every nRF52 build. ExtraFS and InternalFS at 4 KB (or InternalFS + journal), chunks, the switch (change 2), repeater saves, the smaller changes. | one release, after phase 1 has been out a while | the switch cut test loses the key; contacts lost with no cut |
-| 3 | Fewer contact saves (`docs/ideas.md` A/B), after measuring the real save rate with FlashWear | release | — |
 
 Porting means bringing the PR's roughly 800 lines across by hand, not merging:
 - `DataStore`, `IdentityStore`, `ContactInfo`, `MigrateContactsToChunks`;
@@ -158,7 +170,7 @@ Porting means bringing the PR's roughly 800 lines across by hand, not merging:
 ## Decisions for you
 
 1. **Adopt a stalled draft's disk format, or wait for upstream?** If upstream changes the chunk format before merging, fluxcore radios need a second switch.
-   - Recommendation: do phases 0 and 1 now, since the vault is useful on its own.
+   - Recommendation: do phases 0 and 1 now. The vault and fewer saves are useful on their own, and the T1's page 0 wear says fewer saves is urgent.
    - Ask oltaco whether the format is settled before phase 2.
 2. **Vault in its own release first, or everything at once?**
    - Recommendation: its own release. It protects every radio now, and makes the switch and any downgrade safe.

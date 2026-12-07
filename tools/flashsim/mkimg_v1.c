@@ -3,10 +3,16 @@
 #include <stdio.h>
 #include <string.h>
 #include "lfs.h"
-static unsigned char fl[28672];
-static int rd(const struct lfs_config* c, lfs_block_t b, lfs_off_t o, void* buf, lfs_size_t s) { memcpy(buf, fl + b * 128 + o, s); return 0; }
-static int pr(const struct lfs_config* c, lfs_block_t b, lfs_off_t o, const void* buf, lfs_size_t s) { memcpy(fl + b * 128 + o, buf, s); return 0; }
-static int er(const struct lfs_config* c, lfs_block_t b) { memset(fl + b * 128, 0xFF, 128); return 0; }
+#ifndef BS
+#define BS 128     // block size: 128 = InternalFS; 4096 with NB 16 = a QSPI-like filesystem
+#endif
+#ifndef NB
+#define NB 224
+#endif
+static unsigned char fl[BS * NB];
+static int rd(const struct lfs_config* c, lfs_block_t b, lfs_off_t o, void* buf, lfs_size_t s) { memcpy(buf, fl + b * BS + o, s); return 0; }
+static int pr(const struct lfs_config* c, lfs_block_t b, lfs_off_t o, const void* buf, lfs_size_t s) { memcpy(fl + b * BS + o, buf, s); return 0; }
+static int er(const struct lfs_config* c, lfs_block_t b) { memset(fl + b * BS, 0xFF, BS); return 0; }
 static int sy(const struct lfs_config* c) { return 0; }
 static lfs_t l;
 static void mk(const char* n, int len) {
@@ -15,7 +21,7 @@ static void mk(const char* n, int len) {
 }
 int main(int argc, char** argv) {
   struct lfs_config c = {0}; c.read = rd; c.prog = pr; c.erase = er; c.sync = sy;
-  c.read_size = c.prog_size = c.block_size = 128; c.block_count = 224; c.lookahead = 128;
+  c.read_size = c.prog_size = 128; c.block_size = BS; c.block_count = NB; c.lookahead = NB < 128 ? 32 : 128;
   memset(fl, 0xFF, sizeof fl); lfs_format(&l, &c); lfs_mount(&l, &c);
   mk("/_main.id", 96); mk("/prefs.json", 1075); mk("/s_contacts", 330); mk("/regions2", 200); mk("/clktime", 8); mk("/s_stamps", 36);
   for (int i = 0; i < 5; i++) { lfs_remove(&l, "/prefs.json"); mk("/prefs.json", 1075); }   // some history, as on a used radio
