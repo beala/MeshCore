@@ -19,8 +19,12 @@ the oldest. Usually only two timestamps changed. This is upstream behaviour.
   `onContactPathUpdated` and the add, update, remove and reset-path commands.
 - `DataStore::saveContacts` removes `/contacts3` and writes every contact again: 152 bytes each, 53 KB for
   350.
-- Each advert also rewrites its record in `/adv_blobs` (`DataStore::putBlobByKey`), and LittleFS version 1
-  rewrites the rest of that file after it.
+- Each advert also rewrote its record in `/adv_blobs` (`DataStore::putBlobByKey`), and LittleFS version 1
+  rewrites the rest of that file after it. **Done 7 Dec:** the copy, kept for Share and Export, is now saved
+  only when the contact's name, type or position changed, it has none, or it is a week old
+  (`BaseChatMesh::advertCopyDue`). On the internal-flash test XIAO, 4 adverts plus mesh traffic went from
+  55 erases (33 of them advert copies) to 17 (none). ESP32/RP2040 keep one file per key with no save
+  time, so they still save every advert. What's left per advert is the contact save below.
 - Under it: `InternalFS` and the 100 KB `ExtraFS` at 0xD4000 are LittleFS v1 with 128-byte blocks on the
   nRF52's 4 KB pages. Adafruit's flash cache erases and reprograms a whole page whenever the filesystem
   syncs or a write moves to another page. A directory's two blocks never move, so one page takes every

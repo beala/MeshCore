@@ -235,6 +235,9 @@ private:
   bool putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], int len) override {
     return _store->putBlobByKey(key, key_len, src_buf, len);
   }
+  uint32_t getBlobSavedAt(const uint8_t key[], int key_len) override {
+    return _store->getBlobSavedAt(key, key_len);
+  }
 
   void checkCLIRescueCmd();
   bool handleCommand(const char* text, uint32_t sender_timestamp, char* reply);

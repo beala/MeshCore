@@ -100,7 +100,7 @@ Don't use `lfs_migrate`, and don't `malloc`. Add a small read-only littlefs 1 re
    - Companions with ExtraFS:
      - contacts go into the contact table already in RAM, through the normal loader. If there's room, they're also copied raw into the free app flash above the image, with a CRC. The T1 had about 72 KB there in Nov [EST]. With that copy they have a staged copy too;
      - `/crypto_pa` and `/crypto_pb` (2 × 1.2 KB) go into RAM, or with the contacts in that raw copy;
-     - InternalFS's small files (bonds, block lists, `find_allow`, clock files) are copied onto the new ExtraFS before InternalFS is formatted;
+     - InternalFS's small files (bonds, `find_allow`, clock files) are copied onto the new ExtraFS before InternalFS is formatted;
      - ExtraFS goes first.
    - Companions with QSPI: the InternalFS files are copied to QSPI before InternalFS is formatted.
    - Companions with QSPI: the InternalFS files are copied to QSPI before InternalFS is formatted. QSPI itself keeps the PR's `lfs_migrate`, which simulated safe at 4 KB blocks.
@@ -167,7 +167,15 @@ Porting means bringing the PR's roughly 800 lines across by hand, not merging:
 - about 9,000 of its lines are a littlefs copy for STM32 that we don't need;
 - fluxcore's `DataStore` and `MyMesh` have moved a long way from `dev`.
 
-## Decisions for you
+## Decisions (7 Dec)
+
+1–4 yes, as recommended below. 5 no: nothing goes on #2964 for now. Asking oltaco whether the format is
+settled also waits, and gets its own yes before phase 2.
+
+Done since: the advert copy is saved only when it changed or is a week old (first part of phase 1's fewer
+saves; see `docs/ideas.md`).
+
+## The decisions as they were put
 
 1. **Adopt a stalled draft's disk format, or wait for upstream?** If upstream changes the chunk format before merging, fluxcore radios need a second switch.
    - Recommendation: do phases 0 and 1 now. The vault and fewer saves are useful on their own, and the T1's page 0 wear says fewer saves is urgent.

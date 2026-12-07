@@ -179,8 +179,16 @@ void BaseChatMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
     from->shared_secret_valid = false;
   }
 
+  // save the raw advert (for Share and Export) only when it's due: every save rewrites flash
+  char adv_name[sizeof(from->name)];
+  StrHelper::strncpy(adv_name, parser.getName(), sizeof(adv_name));
+  bool content_changed = is_new || strcmp(from->name, adv_name) != 0 || from->type != parser.getType()
+      || (parser.hasLatLon() && (from->gps_lat != parser.getIntLat() || from->gps_lon != parser.getIntLon()));
+  if (advertCopyDue(content_changed, getBlobSavedAt(id.pub_key, PUB_KEY_SIZE), getRTCClock()->getCurrentTime())) {
+    putBlobByKey(id.pub_key, PUB_KEY_SIZE, temp_buf, plen);
+  }
+
   // update
-  putBlobByKey(id.pub_key, PUB_KEY_SIZE, temp_buf, plen);
   StrHelper::strncpy(from->name, parser.getName(), sizeof(from->name));
   from->type = parser.getType();
   if (parser.hasLatLon()) {

@@ -143,8 +143,18 @@ protected:
   // storage concepts, for sub-classes to override/implement
   virtual int  getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]) { return 0; }  // not implemented
   virtual bool putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], int len) { return false; }
+  // When the saved copy of this key's advert was written (RTC seconds); 0 = no copy, or not known.
+  virtual uint32_t getBlobSavedAt(const uint8_t key[], int key_len) { return 0; }
 
   // Mesh overrides
+  // Whether to save a new copy of a contact's advert: only when its name, type or location changed,
+  // the copy is missing, or it is a week old. Any validly signed advert works for Share/Export.
+  static constexpr uint32_t ADVERT_COPY_REFRESH_SECS = 7 * 24 * 3600;
+  static bool advertCopyDue(bool content_changed, uint32_t saved_at, uint32_t now) {
+    if (content_changed || saved_at == 0) return true;
+    if (now < saved_at) return true;   // clock went back: age unknown, save once
+    return now - saved_at >= ADVERT_COPY_REFRESH_SECS;
+  }
   void onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp, const uint8_t* app_data, size_t app_data_len) override;
   int searchPeersByHash(const uint8_t* hash) override;
   void getPeerSharedSecret(uint8_t* dest_secret, int peer_idx) override;

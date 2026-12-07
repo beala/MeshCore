@@ -653,6 +653,22 @@ uint8_t DataStore::getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_b
   return len;
 }
 
+uint32_t DataStore::getBlobSavedAt(const uint8_t key[], int key_len) {
+  File file = openRead(_getContactsChannelsFS(), "/adv_blobs");
+  uint32_t saved_at = 0;  // 0 = not found
+  if (file) {
+    BlobRec tmp;
+    while (file.read((uint8_t *) &tmp, sizeof(tmp)) == sizeof(tmp)) {
+      if (memcmp(key, tmp.key, sizeof(tmp.key)) == 0 && tmp.len > 0) {  // same 7 byte prefix match as getBlobByKey
+        saved_at = tmp.timestamp;
+        break;
+      }
+    }
+    file.close();
+  }
+  return saved_at;
+}
+
 bool DataStore::putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], uint8_t len) {
   if (len < PUB_KEY_SIZE+4+SIGNATURE_SIZE || len > MAX_ADVERT_PKT_LEN) return false;
   checkAdvBlobFile();
@@ -729,6 +745,10 @@ bool DataStore::putBlobByKey(const uint8_t key[], int key_len, const uint8_t src
     _fs->remove(path); // blob was only partially written!
   }
   return false; // error
+}
+
+uint32_t DataStore::getBlobSavedAt(const uint8_t key[], int key_len) {
+  return 0;   // one file per key here, with no save time: every advert is saved, as before
 }
 
 bool DataStore::deleteBlobByKey(const uint8_t key[], int key_len) {

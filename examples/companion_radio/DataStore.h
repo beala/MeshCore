@@ -45,6 +45,7 @@ public:
   void migrateToSecondaryFS();
   uint8_t getBlobByKey(const uint8_t key[], int key_len, uint8_t dest_buf[]);
   bool putBlobByKey(const uint8_t key[], int key_len, const uint8_t src_buf[], uint8_t len);
+  uint32_t getBlobSavedAt(const uint8_t key[], int key_len);
   bool deleteBlobByKey(const uint8_t key[], int key_len);
   File openRead(const char* filename);
   int readFile(const char* filename, uint8_t* buf, int maxlen);         // returns bytes read, or -1
