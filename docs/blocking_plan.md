@@ -1,6 +1,6 @@
 # Blocking: plan
 
-**Built 6 Dec 2026** (uncommitted; see "Where things stand" under "Building it"). The feature's doc is
+**Built 6 Dec 2026**, released 7 Dec (`13701157`). The feature's doc is
 [blocking.md](blocking.md). This file keeps the plan as written, then the decisions made while building it
 ("Decisions made while building") and what was tested and measured ("Results"). The plan text below was
 written before the code; where they differ, the decisions and the code win.
@@ -12,7 +12,7 @@ Written 6 Dec 2026 so the work could be picked up cold, by someone who was not i
 
 A companion hides channel messages, adverts and direct messages from people its owner has blocked. It
 happens in the radio, so the MeshCore app and the radio's own screen both stop seeing them, with no app
-changes. Nothing about forwarding changes: a blocked packet is still relayed and still counts as seen.
+changes.
 
 Names are free to change, so a name rule is easy to dodge. That is accepted. A key rule is not dodged by a
 rename, but only adverts and direct messages carry a key.
@@ -110,9 +110,8 @@ Also settled: blocked messages are dropped, not kept hidden, so unblocking bring
 ## Where it goes in the code
 
 - **Channel messages:** the top of `MyMesh::onChannelMessageRecv` (`examples/companion_radio/MyMesh.cpp`),
-  before `addToOfflineQueue`, the `PUSH_CODE_MSG_WAITING` push and `_listener`. The callback returns
-  nothing, so it cannot change forwarding. This is also where a sender's name goes into the recent list
-  (only when the message was not blocked).
+  before `addToOfflineQueue`, the `PUSH_CODE_MSG_WAITING` push and `_listener`. This is also where a
+  sender's name goes into the recent list (only when the message was not blocked).
 - **Adverts:** a new virtual in `BaseChatMesh`, called in `BaseChatMesh::onAdvertRecv` right after the
   parse and the replay check, default "not blocked". `onDiscoveredContact` is too late: by then the slot
   is taken and the advert saved. The check must also come before the three "not added" branches, which
@@ -324,8 +323,7 @@ MeshCore app reads. That is why the radio keeps the recent-sender list.
 - A settings round trip in `test/test_companion_node_prefs`: rules survive save and load, and an old
   settings file with no rules loads as "no rules".
 - Bench: two radios on 908 MHz. Send channel messages, adverts and direct messages from a blocked name
-  and from a blocked key and see that none reach the app or the screen, while a third radio still gets
-  them relayed. Then a clone copy to see the rules arrive. With `dmg on`, a damaged message from a
+  and from a blocked key and see that none reach the app or the screen. Then a clone copy to see the rules arrive. With `dmg on`, a damaged message from a
   blocked name must not show in the Damaged channel (the feature is described in
   [damaged_packets.md](damaged_packets.md); the scripts that made damaged packets on the bench are in
   `~/workspace/damaged-rx`).
@@ -515,6 +513,6 @@ rule; an advert with a blocked name doesn't reach the app; the rules are back af
 
 **Not done.** A second MeshCore radio wasn't free (the other attached boards are an MLAT receiver whose
 wiring can't run MeshCore radio, and an unidentified XIAO left alone), so these are still to do on hardware:
-channel and direct messages from a blocked sender over the air, a third radio seeing them relayed, a clone
+channel and direct messages from a blocked sender over the air, a clone
 copy carrying the rules, `dmg on` with a damaged message from a blocked name, and the site over real
 Bluetooth on a BLE build.

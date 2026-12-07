@@ -4,10 +4,7 @@ A companion can hide people. Block a name, a phrase or a radio, and its channel 
 direct messages stop reaching the MeshCore app and the radio's own screen. It happens in the radio, so
 it works with any app and needs no app changes.
 
-Your radio still relays what it blocks: blocking hides things from you, not from the mesh.
-
-Companions only (every companion build, LR2021 or not). Repeaters, room servers and sensors are not
-touched.
+Companions only. Repeaters, room servers and sensors are not touched.
 
 ## Blocking from a chat in the app
 
@@ -174,7 +171,7 @@ by `?` and is cut at 31 bytes, never inside a character.
 - `examples/companion_radio/MyMeshBlock.cpp`: the hooks and commands. The checks sit where the radio
   hands a message to the app (`onChannelMessageRecv`, `onMessageRecv`, `damagedPost`) and, for adverts,
   in `BaseChatMesh::onAdvertRecv` right after the replay check, before a contact is added, updated or
-  announced. Each runs after the packet has already been forwarded.
+  announced.
 - The matcher is a loop with one remembered restart point: its work is bounded by pattern length times
   text length, whatever a stranger sends.
 - The saved form, the decisions behind it and the bench results are in [the plan](blocking_plan.md).
