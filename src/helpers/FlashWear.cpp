@@ -9,7 +9,7 @@
 
 namespace flashwear {
 
-static const uint32_t MAGIC = 0x46575231;   // "FWR1"
+static const uint32_t MAGIC = 0x46575232;   // "FWR2" (FWR1 counted up to 49.7 days too many at each restart)
 #define stats KEPT_RAM(Stats, FLASH_WEAR)   // a reset leaves it as it was
 static Tracker tracker(&stats);
 
@@ -23,19 +23,16 @@ struct Hooked {
 static Hooked hooked[3];
 static int n_hooked = 0;
 
+static bool counting;   // false again after every reset, unlike the stats
+
 static void tick() {
   if (stats.magic != MAGIC) {
     memset(&stats, 0, sizeof(stats));
     stats.magic = MAGIC;
     stats.page_base = 0xF4000 - Stats::PAGES * PAGE;   // up to the bootloader
-    stats.last_ms = millis();
   }
-  uint32_t now = millis();
-  uint32_t d = now - stats.last_ms;
-  stats.last_ms = now;
-  uint32_t lo = stats.ms_lo + d;
-  if (lo < stats.ms_lo) stats.ms_hi++;
-  stats.ms_lo = lo;
+  addTime(stats, millis(), !counting);
+  counting = true;
 }
 
 static Hooked* find(const struct lfs_config* c) {
@@ -77,17 +74,18 @@ void attach(void* fs, uint32_t base) {
 
 void report(char* reply, size_t max) {
   tick();
-  double hours = ((double)stats.ms_hi * 4294967296.0 + stats.ms_lo) / 3600000.0;
+  double hours = hoursCounted(stats);
   double days = hours / 24.0;
   if (days < 1.0 / 1440) days = 1.0 / 1440;
   uint32_t top;
   int p = tracker.hottest(&top);
-  int n = snprintf(reply, max, "> %.1f h: %lu page erases (%.0f/day), %lu KB written, %lu syncs",
-                   hours, (unsigned long)stats.erases, stats.erases / days, (unsigned long)(stats.bytes / 1024), (unsigned long)stats.syncs);
+  double all_per_day = stats.erases / days;
+  int n = snprintf(reply, max, "> %.1f h: %lu page erases (%.*f/day), %lu KB written, %lu syncs",
+                   hours, (unsigned long)stats.erases, rateDecimals(all_per_day), all_per_day, (unsigned long)(stats.bytes / 1024), (unsigned long)stats.syncs);
   if (n < (int)max && top) {
     double per_day = top / days;
-    n += snprintf(&reply[n], max - n, " | worst page %05lX: %lu (%.0f/day, %lu in %.0f days)",
-                  (unsigned long)(stats.page_base + (uint32_t)p * PAGE), (unsigned long)top, per_day,
+    n += snprintf(&reply[n], max - n, " | worst page %05lX: %lu (%.*f/day, %lu in %.0f days)",
+                  (unsigned long)(stats.page_base + (uint32_t)p * PAGE), (unsigned long)top, rateDecimals(per_day), per_day,
                   (unsigned long)RATED_CYCLES, RATED_CYCLES / per_day);
   }
   if (n < (int)max && (stats.ext_erases || stats.ext_bytes))

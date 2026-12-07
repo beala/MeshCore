@@ -204,7 +204,7 @@ Flags stay set until the node reboots or `clear stats` is run.
 
 **Reply:** `> 3.2 h: 1840 page erases (13800/day), 5210 KB written, 412 syncs | worst page D4000: 510 (3825/day, 10000 in 3 days)`
 
-- Hours counted, page erases on the nRF52's own flash and their rate, KB the filesystems wrote, and how often they synced.
+- Hours counted (through restarts; the time between the last flash write and a restart is not counted), page erases on the nRF52's own flash and their rate (one decimal when under 10 a day), KB the filesystems wrote, and how often they synced.
 - The page erased most, by its address: its count, its rate, and how many days until it reaches the 10,000 erases the nRF52840 is rated for at that rate.
 - On a board that keeps data on a separate flash chip, ` | ext chip: <erases>, <KB>` follows.
 

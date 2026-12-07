@@ -29,6 +29,24 @@ struct Stats {
   uint16_t page[PAGES];
 };
 
+// Adds the time since the last call to the time counted. now_ms is millis(). The stats are kept through a
+// reset but millis() starts again from 0, so the first call after a reset (first_since_reset) adds nothing:
+// counting on from the kept last_ms would add up to 49.7 days. The time between the last call before a
+// reset and the reset is therefore not counted.
+inline void addTime(Stats& s, uint32_t now_ms, bool first_since_reset) {
+  if (first_since_reset) s.last_ms = now_ms;
+  uint32_t d = now_ms - s.last_ms;   // right across the 49.7-day wrap of millis() too
+  s.last_ms = now_ms;
+  uint32_t lo = s.ms_lo + d;
+  if (lo < s.ms_lo) s.ms_hi++;
+  s.ms_lo = lo;
+}
+inline double hoursCounted(const Stats& s) {
+  return ((double)s.ms_hi * 4294967296.0 + s.ms_lo) / 3600000.0;
+}
+// decimals to print a per-day rate with: one when under 10 a day, so a slow rate doesn't read as 0
+inline int rateDecimals(double per_day) { return per_day < 10 ? 1 : 0; }
+
 class Tracker {
   Stats* _s;
   uint32_t _cur = 0xFFFFFFFF;   // the page the cache holds, changed
