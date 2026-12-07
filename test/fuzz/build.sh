@@ -11,6 +11,7 @@
 #   .pio/fuzz/fuzz_damaged -max_len=300 -max_total_time=60 .pio/fuzz/corpus_damaged
 #   .pio/fuzz/fuzz_geo -max_len=400 -max_total_time=60 .pio/fuzz/corpus_geo
 #   .pio/fuzz/fuzz_lfs1 -max_len=28672 -max_total_time=60 .pio/fuzz/corpus_lfs1 .pio/fuzz/seeds_lfs1
+#   .pio/fuzz/fuzz_chunks -max_len=5000 -max_total_time=60 .pio/fuzz/corpus_chunks .pio/fuzz/seeds_chunks
 #   .pio/fuzz/fuzz_block -dict=test/fuzz/cli.dict -max_len=600 -max_total_time=60 .pio/fuzz/corpus_block
 #   .pio/fuzz/fuzz_companion -dict=test/fuzz/cli.dict -max_len=2000 -max_total_time=60 .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion
 set -e
@@ -98,6 +99,13 @@ for c in test/test_lfs1reader/lfs1/lfs.c test/test_lfs1reader/lfs1/lfs_util.c; d
 done
 clang++ $FLAGS test/fuzz/fuzz_lfs1.cpp .pio/fuzz/obj_lfs1/lfs.o .pio/fuzz/obj_lfs1/lfs_util.o -o .pio/fuzz/fuzz_lfs1
 echo "built .pio/fuzz/fuzz_lfs1"
+
+# the contact chunk reader and the staged-record packing (ContactChunks.cpp)
+clang++ $FLAGS test/fuzz/fuzz_chunks.cpp src/helpers/ContactChunks.cpp src/Identity.cpp src/Utils.cpp \
+  $CRYPTO/Crypto.cpp $CRYPTO/Hash.cpp $CRYPTO/SHA256.cpp $CRYPTO/SHA512.cpp $CRYPTO/Ed25519.cpp $CRYPTO/Curve25519.cpp \
+  $CRYPTO/BigNumberUtil.cpp $CRYPTO/AES128.cpp $CRYPTO/AESCommon.cpp $CRYPTO/BlockCipher.cpp .pio/fuzz/obj/*.o \
+  -o .pio/fuzz/fuzz_chunks
+echo "built .pio/fuzz/fuzz_chunks"
 
 # Blocking: the wildcard matcher, the rule store and its load check, the checks on received texts
 clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \

@@ -33,6 +33,7 @@ void toRecord(const ContactInfo& c, uint8_t rec[CONTACT_RECORD_SIZE]) {
 void fromRecord(const uint8_t rec[CONTACT_RECORD_SIZE], ContactInfo& c) {
   c.id = mesh::Identity(rec + R_KEY);
   memcpy(c.name, rec + R_NAME, 32);
+  c.name[sizeof(c.name) - 1] = 0;   // a damaged record can't run the name on into the next field
   c.type = rec[R_TYPE];
   c.flags = rec[R_FLAGS];
   memcpy(&c.sync_since, rec + R_SYNC, 4);

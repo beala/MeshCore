@@ -102,11 +102,20 @@ TEST(ContactChunks, RecordRoundTrip) {
     uint8_t rec[CONTACT_RECORD_SIZE], back[CONTACT_RECORD_SIZE];
     randomRecord(rng, rec);
     rec[66] = 0;   // the unused byte is always written as 0
+    rec[32 + 31] = 0;   // a saved name always ends inside its 32 bytes
     ContactInfo c = ContactInfo();
     fromRecord(rec, c);
     toRecord(c, back);
     EXPECT_EQ(0, memcmp(rec, back, CONTACT_RECORD_SIZE)) << t;
   }
+}
+
+TEST(ContactChunks, DamagedNameStillEnds) {
+  uint8_t rec[CONTACT_RECORD_SIZE];
+  memset(rec, 'A', sizeof(rec));   // no NUL anywhere in the name or after it
+  ContactInfo c = ContactInfo();
+  fromRecord(rec, c);
+  EXPECT_EQ(31u, strlen(c.name));
 }
 
 TEST(ContactChunks, PackRoundTrip) {

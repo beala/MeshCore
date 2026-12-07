@@ -274,14 +274,40 @@ InternalFS on QSPI companions, then littlefs 2 with the switch.
   copying, a cut before erasing the old place, a cut with only its page 0 erased: every setting the same
   each time. [HW]
 - A Bluetooth bond file in the old InternalFS came out as `/bp_<MAC>` with its bytes. [HW]
+- **Phone reconnect:** a phone paired with the old Bluetooth companion (Secure Connections, PIN) and
+  reconnected by itself after the switch, with no PIN asked: the bond came through `/bp_<MAC>`. [HW]
+- **QSPI (XIAO, contacts on the flash chip):** 260 contacts and 3 channels added on the old firmware,
+  then the new one: `lfs_migrate` on the chip and the InternalFS switch kept the key, name, radio, all
+  3 channels and all 260 contacts. [HW]
+- **Serial DFU from the littlefs 1 release** (`adafruit-nrfutil dfu serial`, as the flasher updates):
+  the switch ran at the first boot; key, name, radio, channel and all 230 contacts kept. [HW]
+- **A contact deleted after the switch, cut after the first chunk's rename:** 229 of 229 kept, none
+  twice. [HW]
+- **Junk in the stage area** (random bytes in the spare flash before the switch, as an update could
+  leave there): switched, nothing lost. [HW]
+- **Reboot-and-retry** forced (`-D FSSWITCH_TEST_NO_SEED`, no stage): 3 tries, then on. [HW]
+- **Stack:** the main loop has 1264 B free after 230-contact saves, as on the littlefs 1 build (1256 B);
+  the switch's own boot dips to 912 B once. The first chunk save held 14 headers on the stack and
+  overflowed it; its buffers are static now. [HW]
+- **Going back to an older firmware wipes contacts and channels** (seen by accident: old firmware
+  flashed onto the converted QSPI chip formatted it). The key and settings stay, through the vault.
 - Build: every nRF52 env; the failures are the ones that failed before this work (see the commit).
+- Bench scripts: `tools/fsswitch_bench`.
+
+**Tests planned and not written.**
+- A host test of `DataStore`'s chunk save and load (a mock filesystem, cuts between renames); the
+  hardware cut tests above cover it for now.
+- A `tools/flashsim` run of the switch itself.
+
+The chunk reader has a fuzzer (`fuzz_chunks`: `check`, `fromRecord`, staged-record `unpack`/`pack`). A
+loaded name is now always ended inside its 32 bytes, as a damaged record could leave it unended (the
+littlefs 1 loader didn't end it either).
 
 **Still untested.**
-- A phone reconnecting through a bond after the switch (the bond functions as wrapped); needs the phone.
-- Over-the-air update (DFU) and UF2 from a littlefs 1 release into this one; only SWD flashing was used.
-- QSPI companions' `lfs_migrate` on hardware (the X1, a XIAO with QSPI).
+- Bluetooth (over-the-air) DFU and UF2 from a littlefs 1 release; serial DFU and SWD were used.
 - A RAK4631 companion: it stages in the contact table (its spare flash is one page), so a cut during
   its write-back loses the contacts. Its program has about 4.4 KB left before the vault.
 - Wear on the T1 after the switch (`get flash.wear` over a day).
 - A clone between a littlefs 1 and a littlefs 2 radio.
-- The flasher site should warn that going back to firmware without the vault loses the key.
+- The flasher site should warn that going back to a littlefs 1 firmware wipes contacts and channels
+  (and the key too on firmware older than the vault).
