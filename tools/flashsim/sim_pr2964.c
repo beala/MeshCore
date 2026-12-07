@@ -227,6 +227,25 @@ int main(int argc, char** argv) {
   printf("PR #2964 %s: %ld of %d blocks used at rest, %ld cut points over %d rounds\n", set, (long)used, (int)cfg.block_count, total, ROUNDS);
   if (werr) { printf("   workload error %d (no space while saving)\n", werr); return 0; }
 
+  if (argc > 2 && !strcmp(argv[2], "chain")) {
+    // Three cuts at random points, one after another, each followed by a normal boot; then a full run
+    // with no cut. Shows whether leftovers from cuts (temp files) fill the spare blocks.
+    int trials = 400, nospc = 0, bad = 0, fine = 0; srand(1);
+    for (int t = 0; t < trials; t++) {
+      memcpy(flash, base, sizeof flash);
+      for (int k = 0; k < 3; k++) {
+        cache_addr = INVALID; memset(&lfs, 0, sizeof lfs); steps = 0; cut_at = rand() % total; cutting = 1;
+        if (!setjmp(jb)) { lfs_mount(&lfs, &cfg); workload(); lfs_unmount(&lfs); cache_flush(); }
+        cutting = 0;
+      }
+      cache_addr = INVALID; memset(&lfs, 0, sizeof lfs);
+      int e = lfs_mount(&lfs, &cfg); if (!e) { e = workload(); lfs_unmount(&lfs); cache_flush(); }
+      int r = check();
+      if (e == LFS_ERR_NOSPC) nospc++; else if (e || r != OK) bad++; else fine++;
+    }
+    printf("   chained cuts (3 cuts, then a full run), %d trials: fine %d, no space %d, other failure %d\n", trials, fine, nospc, bad);
+    return 0;
+  }
   int count[NR] = {0};
   for (long n = 0; n < total; n++) {
     memcpy(flash, base, sizeof flash); cache_addr = INVALID; memset(&lfs, 0, sizeof lfs);

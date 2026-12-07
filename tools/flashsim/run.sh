@@ -62,6 +62,14 @@ if [ "$what" = pr2964 ] || { [ "$what" = all ] && [ -n "$LFS_PR_DIR" ]; }; then
   $CC -I"$LFS_PR_DIR" tools/flashsim/sim_pr2964.c tools/flashsim/port.c "$LFS_PR_DIR/lfs.c" "$LFS_PR_DIR/lfs_util.c" -o $OUT/sim_pr2964
   echo "=== upstream PR #2964 (littlefs 2, 4 KB ExtraFS, chunked contacts), torn cuts"
   for s in extrafs internal repeater; do $OUT/sim_pr2964 $s; done
+  $OUT/sim_pr2964 extrafs chain
+  if [ -n "$LFS1_DIR" ]; then
+    $CC -I"$LFS1_DIR" tools/flashsim/mkimg_v1.c tools/flashsim/port.c "$LFS1_DIR/lfs.c" "$LFS1_DIR/lfs_util.c" -o $OUT/mkimg_v1
+    $OUT/mkimg_v1 $OUT/repeater_v1.bin
+    $CC -DLFS_MIGRATE -I"$LFS_PR_DIR" tools/flashsim/sim_migrate.c tools/flashsim/port.c "$LFS_PR_DIR/lfs.c" "$LFS_PR_DIR/lfs_util.c" -o $OUT/sim_migrate
+    echo "=== the PR's in-place littlefs 1 -> 2 upgrade of InternalFS at first boot, torn cuts"
+    for m in cache ideal journal; do $OUT/sim_migrate $OUT/repeater_v1.bin $m; done
+  fi
 fi
 if [ "$what" = all ] || [ "$what" = fit ]; then
   build_v1

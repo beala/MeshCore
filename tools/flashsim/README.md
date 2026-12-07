@@ -100,6 +100,22 @@ Percentages are shares of the cut points during the saves, not the chance of los
 | companion InternalFS (identity backup, bonds) | 50% format, 42% a bond file lost: the PR leaves it on 128 B blocks behind the page cache; the identity's main copy is on ExtraFS |
 | repeater InternalFS | 32% format, 56% prefs lost: the PR doesn't change `CommonCLI`, so repeaters keep the old risk |
 
+**Chained cuts** (`sim_pr2964 extrafs chain`): three cuts in a row, each followed by a normal boot, then a full run.
+- 2 of 400 trials ran out of space.
+- Each cut can leave a `/contacts3_NN.tmp` behind. The PR only removes it when that chunk is saved again, so three leftovers fill the 3 spare blocks.
+- No data was lost.
+
+**The switch on InternalFS** (`sim_migrate <v1 image> cache|ideal|journal`): the PR's framework runs littlefs's `lfs_migrate` in place at the first boot, and formats if it fails. `InternalFS.begin()` is the first thing `setup()` does, so the key exists only on InternalFS while this runs.
+
+| v1 image | page cache (as the PR runs it) | ideal flash | page cache + journal |
+|---|---|---|---|
+| companion (SWD dump: key, prefs) | 72% format | 43% format | 50% format |
+| repeater (`mkimg_v1`: key, prefs, ACL, regions, clock, stamps) | 91% format | 67% format | 73% format |
+
+The percentages are shares of cut points during the switch, not of radios: the switch takes a second or two, once per radio.
+
+`lfs_migrate` isn't power-safe even on ideal flash. littlefs's own comment where it overwrites the old root says "Unfortunately if this fails there is not much we can do". A journal under the page cache doesn't help.
+
 Read in the PR's code but not simulated: the switch to 4 KB blocks (`MigrateTo4K.cpp`).
 - It reads `/contacts3` and `/channels2` into RAM with `malloc`, formats, then writes them back.
 - If the `malloc` fails, they aren't kept; 350 contacts is 53 KB.
