@@ -508,7 +508,7 @@ void MyMesh::checkConsole() {
   if (console && *cmd == '/') cmd++;   // "/help" works in the console too
   // phones capitalise the first letter: match the command word in lower case (all of a '/'
   // command, which has no names in it)
-  for (char* c = cmd; *c && (!console || *c != ' '); c++) *c = tolower(*c);
+  for (char* c = cmd; *c && (!console || *c != ' '); c++) *c = (char) tolower((unsigned char) *c);   // bytes of an emoji stay as they are
 
   char reply[256];   // more than handleCommand() needs, so the console's own texts have room
   reply[0] = 0;

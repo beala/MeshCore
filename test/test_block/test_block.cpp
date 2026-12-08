@@ -595,6 +595,76 @@ TEST(BlockCmd, Slash) {
   EXPECT_STREQ("Error: Bob isn't blocked by key", out);
 }
 
+// ---------------------------------------------------------------- emoji
+// Names and texts are UTF-8: an emoji is 3 or 4 bytes, sometimes followed by an invisible variation
+// selector or a skin tone. Rules compare bytes, so the same emoji matches and a look-alike doesn't.
+
+TEST(BlockEmoji, Matcher) {
+  EXPECT_TRUE(m("🐟", "🐟"));
+  EXPECT_FALSE(m("🐟", "🐠"));                 // differ in the last byte only
+  EXPECT_TRUE(m("bob🐟", "BOB🐟"));            // ASCII still folds next to an emoji
+  EXPECT_TRUE(m("*🐟*", "big 🐟 bob"));
+  EXPECT_TRUE(m("🐟*", "🐟🐟🐟"));
+  EXPECT_FALSE(m("?", "🐟"));                  // ? is one byte, the fish is four
+  EXPECT_TRUE(m("????", "🐟"));
+  EXPECT_TRUE(m("b*b", "b🐟b"));
+  EXPECT_FALSE(m("❤", "❤️"));                  // the second has an invisible U+FE0F after it
+  EXPECT_TRUE(m("❤*", "❤️"));
+  EXPECT_FALSE(m("👍", "👍🏽"));                 // a skin tone is four more bytes
+  EXPECT_TRUE(m("👍*", "👍🏽"));
+  EXPECT_FALSE(m("🐟", "\xF0\x9F\x90"));       // three bytes of the four
+}
+
+TEST(BlockEmoji, Checks) {
+  Store s;
+  ASSERT_EQ(0, s.addName("🐟bob🐟", true));
+  ASSERT_EQ(1, s.addMsg("*🚀*"));
+  auto ch = [&](const char* t) { return s.list.onChannel(t, (int) strlen(t)); };
+  EXPECT_EQ(0, ch("🐟BOB🐟: hi"));
+  EXPECT_EQ(0, ch("Al: hi @[🐟Bob🐟]"));
+  EXPECT_EQ(-1, ch("🐠bob🐟: hi"));
+  EXPECT_EQ(-1, ch("bob: hi"));
+  EXPECT_EQ(1, ch("Al: to the moon 🚀🚀"));
+  EXPECT_EQ(-1, ch("🚀: hi"));                 // the rocket is the name here, not the text
+  uint8_t key[32];
+  memset(key, 0x11, sizeof(key));
+  const char* n = "🐟bob🐟";
+  EXPECT_EQ(0, s.list.onSender(key, 32, n, (int) strlen(n), false, WHAT_ADVERT));
+  EXPECT_EQ(-1, s.list.onSender(key, 32, n, (int) strlen(n), true, WHAT_ADVERT));   // favourite
+  EXPECT_EQ(0, s.list.onChannelParts(n, (int) strlen(n), "x", 1, WHAT_DAMAGED));
+}
+
+TEST(BlockEmoji, Commands) {
+  Store s;
+  EXPECT_EQ("OK - rule 1: name 🐟*", s.cmd("block name 🐟*"));
+  EXPECT_EQ("OK - rule 2: msg *❤️*", s.cmd("block msg *❤️*"));
+  EXPECT_EQ("> already blocked: 1 name 🐟*", s.cmd("block name 🐟*"));
+  EXPECT_EQ("> 1-2 of 2\n1 0 name 🐟*\n2 0 msg *❤️*", s.cmd("get block.list"));
+  EXPECT_EQ("> 1 name 🐟*", s.cmd("block test 🐟 Hank: hi"));
+  EXPECT_EQ("> 2 msg *❤️*", s.cmd("block test Al: love it ❤️"));
+  EXPECT_EQ("> not blocked", s.cmd("block test Al: love it ❤"));   // no variation selector
+  // 31 bytes is the limit, counted in bytes: seven fish (28) and three letters fit, eight fish don't
+  EXPECT_EQ(0u, s.cmd("block name 🐟🐟🐟🐟🐟🐟🐟bob").find("OK"));
+  EXPECT_EQ(0u, s.cmd("block name 🐟🐟🐟🐟🐟🐟🐟🐟").find("Error: a pattern is at most 31"));
+}
+
+TEST(BlockEmoji, SlashFromAChannel) {
+  Store s;
+  Seen seen;
+  char out[BLOCK_REPLY_CAP];
+  bool changed = false;
+  seen.add("Hank 🐟", (int) strlen("Hank 🐟"));
+  s.list.slashChannel(false, "", seen, out, sizeof(out), changed);
+  EXPECT_STREQ("> Heard lately: Hank 🐟", out);
+  s.list.slashChannel(false, "hank 🐟", seen, out, sizeof(out), changed);   // as the chat lower-cased it
+  EXPECT_TRUE(changed);
+  EXPECT_STREQ("OK - blocked hank 🐟 and @[hank 🐟] mentions, rule 1", out);
+  EXPECT_EQ(0, s.list.onChannel("Hank 🐟: hi", (int) strlen("Hank 🐟: hi")));
+  EXPECT_EQ(-1, s.list.onChannel("Hank 🐠: hi", (int) strlen("Hank 🐠: hi")));
+  s.list.slashChannel(true, "HANK 🐟", seen, out, sizeof(out), changed);
+  EXPECT_STREQ("OK - removed: user hank 🐟", out);
+}
+
 // ---------------------------------------------------------------- the recent senders
 
 TEST(BlockSeen, NewestFirstNoDuplicatesWholeEntries) {

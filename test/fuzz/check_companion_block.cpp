@@ -256,6 +256,25 @@ int main() {
     check(b.sync().empty(), "and it blocks");
     b.cli("unblock all");
 
+    // a name with an emoji, blocked from the channel as it was heard
+    a.cli("set name Hank 🐟");
+    a.frame(channelMsg("hi"));
+    air(a, b);
+    check(has(b.sync(), "c:Hank 🐟: hi"), "a name with an emoji reaches the app");
+    check(starts(b.cli("get block.seen"), "> 1-3 of 3, newest first\nHank 🐟"), "and is in get block.seen", b.cli("get block.seen"));
+    b.frame(channelMsg("/block Hank 🐟"));
+    b.run(80);
+    b.sync();   // the radio's own reply
+    check(starts(b.cli("get block.list"), "> 1-1 of 1\n1 0 user hank 🐟"), "/block <name with an emoji> made a rule", b.cli("get block.list"));
+    a.frame(channelMsg("again"));
+    air(a, b);
+    check(b.sync().empty(), "and it blocks the emoji name");
+    a.cli("set name Hank 🐠");
+    a.frame(channelMsg("other fish"));
+    air(a, b);
+    check(has(b.sync(), "c:Hank 🐠: other fish"), "a different emoji isn't caught");
+    b.cli("unblock all");
+
     // direct messages
     a.cli("set name Bob");
     advert(a);   // its contact on b learns the name again
