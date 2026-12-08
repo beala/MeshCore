@@ -446,6 +446,23 @@ These compound, so they are best fixed together.
 - **Fix idea:** take InternalFS's lock around the backup's writes and flush (or a lock shared by every user
   of the page cache).
 
+### 47. After a clone copy is stopped, the LR2021's FSK and OOK listens hear nothing until a reboot
+
+- **Where:** the copy link (`CustomLR2021::linkStart` / `fskStopInternal`, `CustomLR2021Wrapper::linkStop`).
+  *fork*, **seen** 7 Dec on receiver 4 and HQ (RAK3401 + NiceRF LR2021), on the build before the shared RAM
+  block too, so it isn't from that.
+- **What:** aircraft on, 90 s: 74-234 messages. `clone receive` then `clone stop`, then 90 s more: 0
+  messages (16 on the older build), with listens still running ("listening 6%"). `air off` / `air on`
+  doesn't bring it back; a reboot does. On HQ the next `clone receive` failed: "couldn't start the radio
+  link". Meshtastic (LoRa) still heard packets after the copy. Not the front-end calibration cache:
+  forgetting it when the link stops changed nothing. OOK has its own whitening and CRC settings
+  (datasheet 16.3), so the link's GFSK ones aren't it either.
+- **Cost:** after any copy that ends without a reboot (a sender, a failed or stopped copy) aircraft, airport
+  weather, meters and weather sensors are deaf until the radio restarts. A finished copy's receiver
+  reboots, so it's fine.
+- **Next:** log each SPI command's status around linkStart/linkStop and the first listen after it; compare
+  the chip's settings (`GetFskPacketParams`, gain, fallback mode, DIO IRQ config) before and after a copy.
+
 ## More costs of the contacts save
 
 Additions to "Companions wear out their flash saving contacts" in [ideas.md](ideas.md).
