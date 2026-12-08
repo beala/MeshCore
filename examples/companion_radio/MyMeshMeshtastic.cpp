@@ -47,6 +47,7 @@ void MyMesh::applyRadioPrefs() {
 bool MyMesh::applyMeshtastic() {
   if (!_prefs.mt.en) {
     _mt_active = false;
+    _shared.release(HOLD_MT);
     if (_radio->isSideListening()) {
       _radio->stopSideListen();
       return true;
@@ -56,18 +57,23 @@ bool MyMesh::applyMeshtastic() {
   const meshtastic::Preset* p = meshtastic::findPreset(_prefs.mt.preset);
   if (p == NULL) p = meshtastic::findPreset("LongFast");
   const char* name = meshtasticChannelName();
-  if (!_mt.setChannel(name, _prefs.mt.key, _prefs.mt.key_len)) {
+  meshtastic::Receiver* mt = mtReceiver();
+  if (!mt) mt = _shared.claim<meshtastic::Receiver>(HOLD_MT);   // just turned on, or back from a clone copy
+  if (!mt->setChannel(name, _prefs.mt.key, _prefs.mt.key_len)) {
     static const uint8_t default_key[1] = { 1 };
-    _mt.setChannel(name, default_key, 1);
+    mt->setChannel(name, default_key, 1);
   }
   float freq = _prefs.mt.freq > 0 ? _prefs.mt.freq : meshtastic::usFrequency(name, p->bw_khz);
   bool was_listening = _radio->isSideListening();
   _mt_active = _radio->setSideListen(freq, p->bw_khz, p->sf, p->cr, MT_SYNC_WORD, MT_PREAMBLE);
+  if (!_mt_active) _shared.release(HOLD_MT);
   return !was_listening;
 }
 
 void MyMesh::meshtasticLoop() {
   if (!_mt_active) return;
+  meshtastic::Receiver* mt = mtReceiver();
+  if (!mt) return;
   uint8_t buf[meshtastic::Receiver::MAX_PACKET];
   float rssi = 0, snr = 0;
   for (int k = 0; k < 4; k++) {
@@ -77,7 +83,7 @@ void MyMesh::meshtasticLoop() {
     memcpy(_mt_last_head, buf, sizeof(_mt_last_head));
     memcpy(_mt_last_tail, &buf[n >= 8 ? n - 8 : 0], sizeof(_mt_last_tail));
     meshtastic::Message m;
-    if (_mt.handle(buf, n, &m) == meshtastic::TEXT) showMeshtasticText(m, snr);
+    if (mt->handle(buf, n, &m) == meshtastic::TEXT) showMeshtasticText(m, snr);
   }
 }
 
@@ -135,7 +141,9 @@ bool MyMesh::handleMeshtasticCommand(const char* command, char* reply) {
     return true;
   }
   if (strcmp(command, "get mt.stats") == 0) {
-    const meshtastic::Receiver::Stats& s = _mt.stats();
+    meshtastic::Receiver* mt = mtReceiver();
+    if (!mt) { strcpy(reply, "> Meshtastic is off ('mt on')"); return true; }
+    const meshtastic::Receiver::Stats& s = mt->stats();
     sprintf(reply, "> heard %lu: %lu texts (%lu shown), %lu names, %lu repeats, %lu other channels, %lu DMs, %lu bad",
             (unsigned long) s.heard, (unsigned long) s.text, (unsigned long) _mt_shown, (unsigned long) s.nodeinfo,
             (unsigned long) s.duplicate, (unsigned long) s.other_channel, (unsigned long) s.not_for_us,

@@ -420,7 +420,8 @@ private:
 
   // A Meshtastic channel heard through the LR2021's on-chip scanner, shown in the app as one more,
   // receive-only channel (MyMeshMeshtastic.cpp, docs/meshtastic_channel.md)
-  meshtastic::Receiver _mt;
+  // its keys, the names learned and packets seen: in the shared block while Meshtastic is on (MyMeshListens.cpp)
+  meshtastic::Receiver* mtReceiver() { return _shared.get<meshtastic::Receiver>(HOLD_MT); }
   bool _mt_active = false;           // the radio is listening to it
   uint32_t _mt_shown = 0;            // texts passed to the app
   int _mt_last_len = 0;              // the last packet heard, for 'get mt.last'
@@ -695,8 +696,8 @@ private:
   // copy (which pauses them). The one on holds it (helpers/SharedBlock.h); claimed and released in each
   // feature's apply*(), which MyMeshListens.cpp runs. A feature whose state accessor gives NULL doesn't
   // hold it: its lists are empty.
-  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR, HOLD_METER, HOLD_WX };
-  SharedBlock<MaxSize<AirState, MetarState, MeterState, wxsensor::Tracker>::value> _shared;
+  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR, HOLD_METER, HOLD_WX, HOLD_MT };
+  SharedBlock<MaxSize<AirState, MetarState, MeterState, wxsensor::Tracker, meshtastic::Receiver>::value> _shared;
 };
 
 extern MyMesh the_mesh;
