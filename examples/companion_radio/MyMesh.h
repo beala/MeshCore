@@ -37,6 +37,8 @@
 #include <helpers/weather/SensorTracker.h>
 #include <helpers/aircraft/Uat.h>
 #include <helpers/aircraft/AdsB.h>
+#include <helpers/weather/Fisb.h>
+#include <helpers/weather/Metar.h>
 #include <helpers/IdentityStore.h>
 #include <helpers/SimpleMeshTables.h>
 #include <helpers/StaticPoolPacketManager.h>
@@ -620,9 +622,18 @@ private:
   // report is posted once; when full, the one heard longest ago makes room
   struct MetarSeen { char id[5]; uint32_t metar, taf, heard_at; };
   static const int METAR_SEEN = 96;  // a station covers dozens of airports
-  MetarSeen _metar_seen[METAR_SEEN];
-  uint8_t _metar_seen_n = 0;
-  MetarSeen* metarSeen(const char* where);
+  struct MetarState {     // in the shared block while airport weather is on (MyMeshListens.cpp)
+    MetarSeen seen[METAR_SEEN];
+    uint8_t n;
+    // scratch for one frame, here rather than on the loop's 4 KB stack
+    uint8_t frame[fisb::FRAME_BYTES];
+    uint8_t data[fisb::DATA_BYTES];
+    fisb::Reports reports;
+    char line[fisb::TEXT_MAX];
+    metar::Report rep;
+  };
+  MetarState* metarState() { return _shared.get<MetarState>(HOLD_METAR); }
+  MetarSeen* metarSeen(MetarState* ms, const char* where);
   int32_t _metar_stn_lat = 0, _metar_stn_lon = 0;   // the last ground station heard (x 1e5)
   int16_t _metar_stn_rssi = 0;
   uint8_t _metar_stn_slot = 0;
@@ -679,8 +690,8 @@ private:
   // copy (which pauses them). The one on holds it (helpers/SharedBlock.h); claimed and released in each
   // feature's apply*(), which MyMeshListens.cpp runs. A feature whose state accessor gives NULL doesn't
   // hold it: its lists are empty.
-  enum : uint8_t { HOLD_AIR = 1 };
-  SharedBlock<MaxSize<AirState>::value> _shared;
+  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR };
+  SharedBlock<MaxSize<AirState, MetarState>::value> _shared;
 };
 
 extern MyMesh the_mesh;

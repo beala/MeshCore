@@ -47,14 +47,21 @@ void MyMesh::applyMetar() {
   if (!_prefs.metar.en) {
     if (_metar_listening) _radio->stopFskListen();
     _metar_active = _metar_listening = false;
+    _shared.release(HOLD_METAR);
     return;
   }
   _metar_active = _radio->startFskListen(fisbListen(_prefs.metar.freq), 1);   // probe: radios without FSK listens say no
   _radio->stopFskListen();
   _metar_listening = false;
-  if (_metar_active && !was) {
+  if (!_metar_active) {
+    _shared.release(HOLD_METAR);
+    return;
+  }
+  if (!was || !metarState()) {   // just turned on, or back from a clone copy (which took the block)
+    _shared.claim<MetarState>(HOLD_METAR);   // no airports heard yet
+  }
+  if (!was) {
     _metar_frames = _metar_fixed = _metar_bad = _metar_reports = _metar_shown = _metar_listen_ms = 0;
-    _metar_seen_n = 0;
     _metar_stn_lat = _metar_stn_lon = 0;
     _metar_since = _metar_next = millis();
   }
@@ -117,16 +124,18 @@ int32_t MyMesh::metarMinutesAgo(uint8_t day, uint8_t hour, uint8_t minute) {
   return ago < 0 ? 0 : (int32_t) ago;
 }
 
-MyMesh::MetarSeen* MyMesh::metarSeen(const char* where) {
-  if (strlen(where) >= sizeof(_metar_seen[0].id)) return NULL;
+MyMesh::MetarSeen* MyMesh::metarSeen(MetarState* ms, const char* where) {
+  MetarSeen* const seen_tab = ms->seen;
+  uint8_t& seen_n = ms->n;
+  if (strlen(where) >= sizeof(seen_tab[0].id)) return NULL;
   MetarSeen* e = NULL;
-  for (int i = 0; i < _metar_seen_n && !e; i++) if (strcmp(_metar_seen[i].id, where) == 0) e = &_metar_seen[i];
+  for (int i = 0; i < seen_n && !e; i++) if (strcmp(seen_tab[i].id, where) == 0) e = &seen_tab[i];
   if (!e) {
-    if (_metar_seen_n < METAR_SEEN) {
-      e = &_metar_seen[_metar_seen_n++];
+    if (seen_n < METAR_SEEN) {
+      e = &seen_tab[seen_n++];
     } else {   // full: the airport heard longest ago
-      e = &_metar_seen[0];
-      for (int i = 1; i < _metar_seen_n; i++) if ((int32_t)(_metar_seen[i].heard_at - e->heard_at) < 0) e = &_metar_seen[i];
+      e = &seen_tab[0];
+      for (int i = 1; i < seen_n; i++) if ((int32_t)(seen_tab[i].heard_at - e->heard_at) < 0) e = &seen_tab[i];
     }
     memset(e, 0, sizeof(*e));
     strcpy(e->id, where);
@@ -136,13 +145,15 @@ MyMesh::MetarSeen* MyMesh::metarSeen(const char* where) {
 }
 
 void MyMesh::metarReport(const char* text, int len) {
+  MetarState* ms = metarState();
+  if (!ms) return;
   _metar_reports++;
   char kind[10], where[8], when[10];
   if (!fisb::words(text, len, kind, sizeof(kind), where, sizeof(where), when, sizeof(when))) return;
   bool is_metar = strcmp(kind, "METAR") == 0 || strcmp(kind, "SPECI") == 0;
   bool is_taf = strncmp(kind, "TAF", 3) == 0;   // TAF, TAF.AMD
   if (!is_metar && !is_taf) return;   // PIREP, WINDS, NOTAM, ...: not shown
-  MetarSeen* seen = metarSeen(where);
+  MetarSeen* seen = metarSeen(ms, where);
   if (!seen) return;
   if (is_taf && !_prefs.metar.taf) return;
 #ifdef MAX_GROUP_CHANNELS
@@ -156,21 +167,22 @@ void MyMesh::metarReport(const char* text, int len) {
   // In words: "KLMO: 52°F, humidity 41%. Few clouds at 8,000 ft. Wind W 14 mph. ... 21:53 UTC, 12 min
   // ago." (the app shows "sender: text"); "KBJC update: ..." for a SPECI. As sent with 'set metar.raw
   // on', and always for TAFs: "KLMO: 052153Z 31012KT 10SM ...", "KLMO: TAF ...". Long ones in parts.
-  static char line[fisb::TEXT_MAX];
-  static metar::Report rep;
+  char* const line = ms->line;
+  const int line_size = sizeof(ms->line);
+  metar::Report& rep = ms->rep;
   const char* label = "";   // after the airport in the first part
   int k, skip = 0;
   if (is_metar && !_prefs.metar.raw && metar::parse(text, len, &rep)) {
-    k = metar::describe(rep, !_prefs.wx.metric, line, sizeof(line));
-    if (rep.has_time && k < (int) sizeof(line) - 40) {   // how old: by this radio's clock, else the time
+    k = metar::describe(rep, !_prefs.wx.metric, line, line_size);
+    if (rep.has_time && k < (int) line_size - 40) {   // how old: by this radio's clock, else the time
       int32_t ago = metarMinutesAgo(rep.day, rep.hour, rep.minute);
-      if (ago >= 0 && ago < 120) k += snprintf(&line[k], sizeof(line) - k, " (%ld min ago)", (long) ago);
-      else if (ago >= 120 && ago < 48 * 60) k += snprintf(&line[k], sizeof(line) - k, " (%ld h ago)", (long)(ago / 60));
-      else k += snprintf(&line[k], sizeof(line) - k, " (%02u:%02u UTC)", rep.hour, rep.minute);
+      if (ago >= 0 && ago < 120) k += snprintf(&line[k], line_size - k, " (%ld min ago)", (long) ago);
+      else if (ago >= 120 && ago < 48 * 60) k += snprintf(&line[k], line_size - k, " (%ld h ago)", (long)(ago / 60));
+      else k += snprintf(&line[k], line_size - k, " (%02u:%02u UTC)", rep.hour, rep.minute);
     }
     if (strcmp(kind, "SPECI") == 0) label = " update";
   } else {
-    k = fisb::oneLine(text, len, line, sizeof(line));
+    k = fisb::oneLine(text, len, line, line_size);
     for (int w = 0; w < 2 && skip < k; w++) {   // drop the kind and the airport: they're in the prefix
       while (skip < k && line[skip] != ' ') skip++;
       while (skip < k && line[skip] == ' ') skip++;
@@ -204,9 +216,11 @@ void MyMesh::metarReport(const char* text, int len) {
 }
 
 void MyMesh::metarFrame(const uint8_t* frame, int len, float rssi) {
+  MetarState* ms = metarState();
+  if (!ms) return;
   _metar_frames++;
   if (len != fisb::FRAME_BYTES) { _metar_bad++; return; }
-  static uint8_t data[fisb::DATA_BYTES];   // static: the loop's stack is small (4 KB on nRF52)
+  uint8_t* const data = ms->data;   // in the block: the loop's stack is small (4 KB on nRF52)
   int fixed = 0;
   if (!fisb::correct(frame, data, &fixed)) { _metar_bad++; return; }
   if (fixed) _metar_fixed++;
@@ -216,18 +230,20 @@ void MyMesh::metarFrame(const uint8_t* frame, int len, float rssi) {
   if (h.pos_valid || h.lat_e5 || h.lon_e5) { _metar_stn_lat = h.lat_e5; _metar_stn_lon = h.lon_e5; }
   _metar_stn_slot = h.slot;
   _metar_stn_rssi = (int16_t) rssi;
-  static fisb::Reports r;
-  r.start(data, sizeof(data));
+  fisb::Reports& r = ms->reports;
+  r.start(data, sizeof(ms->data));
   fisb::Text t;
   while (r.next(&t)) metarReport(t.text, t.len);
 }
 
 void MyMesh::metarLoop() {
   if (!_metar_active) return;
+  MetarState* ms = metarState();
+  if (!ms) return;
   uint32_t now = millis();
-  static uint8_t frame[fisb::FRAME_BYTES];
+  uint8_t* const frame = ms->frame;
   float rssi = 0;
-  int len = _radio->recvFsk(frame, sizeof(frame), &rssi);
+  int len = _radio->recvFsk(frame, sizeof(ms->frame), &rssi);
   if (len > 0) metarFrame(frame, len, rssi);
 
   int st = _radio->fskListenState();
@@ -296,6 +312,10 @@ static bool benchTx(const char* cmd, char* reply) {
 
 bool MyMesh::handleMetarCommand(const char* command, char* reply) {
   bool on;
+  MetarState* ms = metarState();   // NULL while airport weather is off or a clone copy has the block
+  MetarSeen* const seen_tab = ms ? ms->seen : NULL;
+  uint8_t no_seen = 0;
+  uint8_t& seen_n = ms ? ms->n : no_seen;
 #ifdef FISB_BENCH_TX
   if (benchTx(command, reply)) return true;
 #endif
@@ -333,14 +353,14 @@ bool MyMesh::handleMetarCommand(const char* command, char* reply) {
     return true;
   }
   if (strcmp(command, "get metar.heard") == 0) {
-    if (_metar_seen_n == 0) {
+    if (seen_n == 0) {
       strcpy(reply, _metar_active ? "> no reports heard yet" : "> airport weather is off ('metar on')");
       return true;
     }
-    int k = sprintf(reply, "> %d:", _metar_seen_n);
+    int k = sprintf(reply, "> %d:", seen_n);
     int i = 0;
-    for (; i < _metar_seen_n && k < 148; i++) k += sprintf(&reply[k], "%s%s", i ? "," : " ", _metar_seen[i].id);
-    if (i < _metar_seen_n) sprintf(&reply[k], " +%d", _metar_seen_n - i);
+    for (; i < seen_n && k < 148; i++) k += sprintf(&reply[k], "%s%s", i ? "," : " ", seen_tab[i].id);
+    if (i < seen_n) sprintf(&reply[k], " +%d", seen_n - i);
     return true;
   }
   const char* arg = NULL;
@@ -382,7 +402,7 @@ bool MyMesh::handleMetarCommand(const char* command, char* reply) {
     StrHelper::strncpy(_prefs.metar.airports, v, sizeof(_prefs.metar.airports));
     for (char* p = _prefs.metar.airports; *p; p++) *p = toupper((unsigned char)*p);
     if (strcmp(was, _prefs.metar.airports) != 0) {   // a new list: show each one's latest again
-      for (int i = 0; i < _metar_seen_n; i++) _metar_seen[i].metar = _metar_seen[i].taf = 0;
+      for (int i = 0; i < seen_n; i++) seen_tab[i].metar = seen_tab[i].taf = 0;
     }
     savePrefs();
     if (v[0]) sprintf(reply, "OK - showing %s", _prefs.metar.airports);
