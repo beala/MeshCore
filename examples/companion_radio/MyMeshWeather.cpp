@@ -98,17 +98,27 @@ void MyMesh::applyWeather() {
   _wx_win_open = false;
   if (!_prefs.wx.en) {
     _wx_active = false;
+    _shared.release(HOLD_WX);
     return;
   }
   // probe: a radio without FSK listens says no straight away
   _wx_active = _radio->startFskListen(weatherListen(wxsensor::PROTO_FINEOFFSET), 1);
   _radio->stopFskListen();
-  _wx.setProtocols(weatherProtocols());
-  if (_wx_active && !was) {
-    _wx.setSeed(millis() ^ 0xA5A5u);
-    _wx.reset(millis());
-    _wx.scanFor(millis());   // find the sensors in range: one listen without a break per format
+  if (!_wx_active) {
+    _shared.release(HOLD_WX);
+    return;
+  }
+  bool fresh = !was || !wxTracker();   // just turned on, or back from a clone copy (which took the block)
+  if (fresh) _shared.claim<wxsensor::Tracker>(HOLD_WX);
+  wxsensor::Tracker* wx = wxTracker();
+  wx->setProtocols(weatherProtocols());
+  if (fresh) {   // no sensors known: scan for them again
+    wx->setSeed(millis() ^ 0xA5A5u);
+    wx->reset(millis());
+    wx->scanFor(millis());   // find the sensors in range: one listen without a break per format
     _wx_scan_report = true;
+  }
+  if (!was) {
     _wx_since = millis();
     _wx_heard = _wx_bad = _wx_shown = _wx_windows = _wx_listen_ms = 0;
   }
@@ -153,7 +163,8 @@ uint8_t MyMesh::weatherProtocols() const {
 
 bool MyMesh::weatherConfirmed(const wxsensor::Reading& r, uint32_t now) {
   uint32_t key = wxsensor::sensorKey(r);
-  if (!r.weak || _wx.find(key)) return true;
+  wxsensor::Tracker* wx = wxTracker();
+  if (!r.weak || (wx && wx->find(key))) return true;
   int oldest = 0;
   for (int i = 0; i < (int)(sizeof(_wx_pending) / sizeof(_wx_pending[0])); i++) {
     WxPending& p = _wx_pending[i];
@@ -194,7 +205,8 @@ void MyMesh::weatherUnknown(const uint8_t* buf, int n, float rssi, uint32_t now)
   memcpy(u.pkt, buf, u.n);
   // only 8 bits of check: one packet in 256 of noise passes it, so it counts from the second
   if (!strong && u.count < 2) { _wx_bad++; return; }
-  if ((strong ? fresh : u.count == 2) && _wx.scanningForever()) {
+  wxsensor::Tracker* wx = wxTracker();
+  if ((strong ? fresh : u.count == 2) && wx && wx->scanningForever()) {
     char note[120];
     snprintf(note, sizeof(note), "Unknown sensor, %d dBm: %u bytes, starts %02x %02x %02x ('get wx.unknown')",
              (int) rssi, (unsigned) len, buf[0], buf[1], buf[2]);
@@ -215,6 +227,8 @@ int MyMesh::weatherUnknownCount() const {
 
 void MyMesh::weatherLoop() {
   if (!_wx_active) return;
+  wxsensor::Tracker* wx = wxTracker();
+  if (!wx) return;
   uint32_t now = millis();
 
   // packets heard
@@ -228,13 +242,13 @@ void MyMesh::weatherLoop() {
     if (!wxsensor::decodeAs(_wx_rx_proto, buf, n, &r)) { weatherUnknown(buf, n, rssi, now); continue; }
     if (!weatherShown(r)) continue;   // filtered out: not followed either
     if (!weatherConfirmed(r, now)) continue;
-    wxsensor::Tracker::Sensor* old = _wx.find(wxsensor::sensorKey(r));
+    wxsensor::Tracker::Sensor* old = wx->find(wxsensor::sensorKey(r));
     wxsensor::Reading prev = old ? old->last : r;
     bool is_new = old == NULL;
-    wxsensor::Tracker::Sensor* s = _wx.onPacket(now, r, (int16_t) rssi);
+    wxsensor::Tracker::Sensor* s = wx->onPacket(now, r, (int16_t) rssi);
     if (!s) continue;
     if (_wx_win_open && s->key == _wx_win.key) _wx_win_got = true;
-    if (is_new && _wx.scanningForever()) {   // driving around: say so the moment a new one turns up
+    if (is_new && wx->scanningForever()) {   // driving around: say so the moment a new one turns up
       char note[200], label[12];
       sensorLabel(r, label, sizeof(label));
       int m = snprintf(note, sizeof(note), "New sensor, %d dBm: ", (int) rssi);
@@ -273,7 +287,7 @@ void MyMesh::weatherLoop() {
     }
   }
 
-  if (_wx_scan_report && !_wx.scanning(now) && !_wx_win_open) weatherScanReport();
+  if (_wx_scan_report && !wx->scanning(now) && !_wx_win_open) weatherScanReport();
 
   // the listen asked of the radio
   int st = _radio->fskListenState();
@@ -281,7 +295,7 @@ void MyMesh::weatherLoop() {
     if (st == 0) {
       uint32_t ran = _radio->lastFskListenMillis();
       _wx_listen_ms += ran;
-      _wx.windowDone(now, _wx_win, _wx_win_got, ran > 0);
+      wx->windowDone(now, _wx_win, _wx_win_got, ran > 0);
       _wx_win_open = false;
     } else if (_wx_win_got && _wx_win.key != 0) {
       _radio->stopFskListen();   // heard what we came for: back to the mesh now
@@ -289,7 +303,7 @@ void MyMesh::weatherLoop() {
     return;
   }
   wxsensor::Window w;
-  if (_wx.nextWindow(now, &w) && (int32_t)(w.start - now) <= 0 && w.len > 0) {
+  if (wx->nextWindow(now, &w) && (int32_t)(w.start - now) <= 0 && w.len > 0) {
     if (_radio->startFskListen(weatherListen(w.proto), w.len)) {
       _wx_rx_proto = w.proto;
       _wx_win = w;
@@ -303,22 +317,24 @@ void MyMesh::weatherLoop() {
 // Posted to the Radio console when a scan ends: what was heard, or where to look if nothing was
 void MyMesh::weatherScanReport() {
   _wx_scan_report = false;
+  wxsensor::Tracker* wx = wxTracker();
+  if (!wx) return;
   char msg[400];
   int n;
-  if (_wx.count() == 0) {
+  if (wx->count() == 0) {
     n = snprintf(msg, sizeof(msg), "Weather scan done: no sensors heard on %.3f MHz (%s).%s",
                  _prefs.wx.freq, (_prefs.wx.kinds & 3) == 3 ? "Ecowitt and La Crosse" : (_prefs.wx.kinds & 3) == 2 ? "La Crosse" : "Ecowitt",
                  _wx_bad ? " Some packets failed their checks: a sensor may be too far." : " 'wx scan' tries again.");
   } else {
-    n = snprintf(msg, sizeof(msg), "Weather scan done: %d sensor%s.", _wx.count(), _wx.count() == 1 ? "" : "s");
-    for (int i = 0; i < _wx.count() && n > 0 && n < (int) sizeof(msg); i++) {
-      wxsensor::Tracker::Sensor* s = _wx.get(i);
+    n = snprintf(msg, sizeof(msg), "Weather scan done: %d sensor%s.", wx->count(), wx->count() == 1 ? "" : "s");
+    for (int i = 0; i < wx->count() && n > 0 && n < (int) sizeof(msg); i++) {
+      wxsensor::Tracker::Sensor* s = wx->get(i);
       char label[12];
       sensorLabel(s->last, label, sizeof(label));
       n += snprintf(&msg[n], sizeof(msg) - n, "\n%s %s: %d dBm, heard %lu time%s", wxsensor::modelName(s->last.model),
                     label, s->rssi, (unsigned long) s->count, s->count == 1 ? "" : "s");
     }
-    if (n > 0 && n < (int) sizeof(msg) && _wx.count() > 1 && !_prefs.wx.only[0]) {
+    if (n > 0 && n < (int) sizeof(msg) && wx->count() > 1 && !_prefs.wx.only[0]) {
       n += snprintf(&msg[n], sizeof(msg) - n, "\nNeighbours' too? 'set wx.only <labels>' keeps just yours.");
     }
   }
@@ -384,23 +400,25 @@ bool MyMesh::handleWeatherCommand(const char* command, char* reply) {
   if (weatherBenchTx(command, reply)) return true;
 #endif
   const char* arg = NULL;
+  wxsensor::Tracker* wx = wxTracker();   // NULL while weather is off or a clone copy has the block
+  const int wx_count = wx ? wx->count() : 0;
   if (strcmp(command, "wx") == 0 || strcmp(command, "get wx") == 0) {
     uint8_t k = _prefs.wx.kinds & 3;
     sprintf(reply, "> Weather %s: %s, %.3f MHz, %s, every %u min, sensors %s",
-            _prefs.wx.en ? (_wx_active ? (_wx.scanningForever() ? "on, scanning all the time" : "on") : "on, but the radio can't") : "off",
+            _prefs.wx.en ? (_wx_active ? (wx && wx->scanningForever() ? "on, scanning all the time" : "on") : "on, but the radio can't") : "off",
             k == 3 ? "Ecowitt + La Crosse" : k == 2 ? "La Crosse" : "Ecowitt", _prefs.wx.freq,
             _prefs.wx.metric ? "metric" : "US units", _prefs.wx.every, _prefs.wx.only[0] ? _prefs.wx.only : "all");
     return true;
   }
   if (strcmp(command, "get wx.sensors") == 0) {   // what's been heard: label, model, interval, signal
-    if (_wx.count() == 0) {
-      strcpy(reply, _wx.scanning(millis()) ? "> none yet (scanning)" : "> none heard");
+    if (wx_count == 0) {
+      strcpy(reply, wx && wx->scanning(millis()) ? "> none yet (scanning)" : "> none heard");
       return true;
     }
     int n = sprintf(reply, ">");
     uint32_t now = millis();
-    for (int i = 0; i < _wx.count(); i++) {   // as many as fit in a reply
-      wxsensor::Tracker::Sensor* s = _wx.get(i);
+    for (int i = 0; i < wx_count; i++) {   // as many as fit in a reply
+      wxsensor::Tracker::Sensor* s = wx->get(i);
       char label[12];
       sensorLabel(s->last, label, sizeof(label));
       int room = WX_REPLY_MAX - n;
@@ -420,10 +438,10 @@ bool MyMesh::handleWeatherCommand(const char* command, char* reply) {
     // K storm km, m soil %, a b c PM2.5/PM10/PM1 x10, o CO2 ppm, e µS/cm, L leak)
     int start = command[11] == ' ' ? atoi(&command[12]) : 0;
     if (start < 0) start = 0;
-    int k = sprintf(reply, "> %d %d", _wx.count(), start);
+    int k = sprintf(reply, "> %d %d", wx_count, start);
     uint32_t now = millis();
-    for (int i = start; i < _wx.count(); i++) {
-      const wxsensor::Tracker::Sensor* s = _wx.get(i);
+    for (int i = start; i < wx_count; i++) {
+      const wxsensor::Tracker::Sensor* s = wx->get(i);
       const wxsensor::Reading& r = s->last;
       char label[12], item[160];
       sensorLabel(r, label, sizeof(label));
@@ -479,14 +497,14 @@ bool MyMesh::handleWeatherCommand(const char* command, char* reply) {
     uint32_t up = millis() - _wx_since;
     unsigned pct10 = up ? (unsigned)((uint64_t)_wx_listen_ms * 1000 / up) : 0;
     sprintf(reply, "> %lu packets (%lu bad), %lu shown, %d sensors, %lu listens, away from the mesh %u.%u%%",
-            (unsigned long)_wx_heard, (unsigned long)_wx_bad, (unsigned long)_wx_shown, _wx.count(),
+            (unsigned long)_wx_heard, (unsigned long)_wx_bad, (unsigned long)_wx_shown, wx_count,
             (unsigned long)_wx_windows, pct10 / 10, pct10 % 10);
     return true;
   }
   if (strcmp(command, "wx scan on") == 0 || strcmp(command, "wx scan off") == 0) {
-    if (!_wx_active) { strcpy(reply, "Error: weather is off ('wx on')"); return true; }
+    if (!_wx_active || !wx) { strcpy(reply, "Error: weather is off ('wx on')"); return true; }
     bool forever = command[8] == 'o' && command[9] == 'n';
-    _wx.scanForever(millis(), forever);
+    wx->scanForever(millis(), forever);
     if (_wx_win_open) _radio->stopFskListen();   // the listen running now (eg. the start-up scan's) ends: the new plan starts at once
     _wx_scan_report = !forever;   // a summary of everything heard when it stops
     strcpy(reply, forever ? "OK - listening for sensors all the time; each new one shows here. The mesh can't be heard "
@@ -495,11 +513,11 @@ bool MyMesh::handleWeatherCommand(const char* command, char* reply) {
     return true;
   }
   if (strcmp(command, "wx scan") == 0) {
-    if (!_wx_active) { strcpy(reply, "Error: weather is off ('wx on')"); return true; }
-    _wx.scanFor(millis());
+    if (!_wx_active || !wx) { strcpy(reply, "Error: weather is off ('wx on')"); return true; }
+    wx->scanFor(millis());
     _wx_scan_report = true;
     if (_wx_win_open) _radio->stopFskListen();
-    sprintf(reply, "OK - listening for sensors for %d s (the mesh can't be heard meanwhile)", (int)(_wx.scanTotal() / 1000));
+    sprintf(reply, "OK - listening for sensors for %d s (the mesh can't be heard meanwhile)", (int)(wx->scanTotal() / 1000));
     return true;
   }
   if (strncmp(command, "wx ", 3) == 0 && wxOnOff(&command[3], &on)) arg = &command[3];
@@ -515,8 +533,9 @@ bool MyMesh::handleWeatherCommand(const char* command, char* reply) {
       strcpy(reply, "Error: this radio can't listen to weather sensors (needs an LR2021)");
     } else {
       savePrefs();
+      wx = wxTracker();   // turning it on claimed the block
       if (on) sprintf(reply, "OK - Weather on%s, scanning for sensors for %d s. Reconnect the app to see the channel",
-                      off, (int)(_wx.scanTotal() / 1000));
+                      off, wx ? (int)(wx->scanTotal() / 1000) : 0);
       else strcpy(reply, "OK - Weather off");
     }
     return true;
@@ -524,11 +543,12 @@ bool MyMesh::handleWeatherCommand(const char* command, char* reply) {
 
   if (strncmp(command, "set wx.dbgmask ", 15) == 0) {
     // set wx.dbgmask <hex>: listen in only these formats (bits of 1 << Protocol), until 'set wx.kind'
+    if (!wx) { strcpy(reply, "Error: weather is off ('wx on')"); return true; }
     unsigned m = (unsigned) strtoul(&command[15], NULL, 16);
-    _wx.setProtocols((uint8_t) m);
-    _wx.scanForever(millis(), _wx.scanningForever());
+    wx->setProtocols((uint8_t) m);
+    wx->scanForever(millis(), wx->scanningForever());
     if (_wx_win_open) _radio->stopFskListen();
-    sprintf(reply, "OK - formats %02x", _wx.protocols());
+    sprintf(reply, "OK - formats %02x", wx->protocols());
     return true;
   }
   if (strncmp(command, "set wx.dbg ", 11) == 0) {
@@ -568,11 +588,11 @@ bool MyMesh::handleWeatherCommand(const char* command, char* reply) {
     else if (strcmp(v, "lacrosse") == 0) _prefs.wx.kinds = 2;
     else if (strcmp(v, "both") == 0 || strcmp(v, "all") == 0) _prefs.wx.kinds = 3;
     else { strcpy(reply, "Error: kind is ecowitt, lacrosse or both"); return true; }
-    _wx.setProtocols(weatherProtocols());
-    if (_wx_active) {   // look for the new kind's sensors, from now
-      if (!_wx.scanningForever()) _wx.scanFor(millis());
-      else _wx.scanForever(millis(), true);
-      _wx_scan_report = !_wx.scanningForever();
+    if (wx) wx->setProtocols(weatherProtocols());
+    if (_wx_active && wx) {   // look for the new kind's sensors, from now
+      if (!wx->scanningForever()) wx->scanFor(millis());
+      else wx->scanForever(millis(), true);
+      _wx_scan_report = !wx->scanningForever();
       if (_wx_win_open) _radio->stopFskListen();
     }
   } else if (strncmp(setting, "every ", 6) == 0) {

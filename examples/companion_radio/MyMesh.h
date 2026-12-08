@@ -437,7 +437,8 @@ private:
 
   // Weather sensors heard in short FSK listens between mesh packets, shown as one more receive-only
   // channel after Meshtastic's (MyMeshWeather.cpp, docs/weather_sensors.md)
-  wxsensor::Tracker _wx;
+  // the sensors heard and when each is due: in the shared block while weather is on (MyMeshListens.cpp)
+  wxsensor::Tracker* wxTracker() { return _shared.get<wxsensor::Tracker>(HOLD_WX); }
   bool _wx_active = false;
   bool _wx_win_open = false;         // a listen was asked of the radio for _wx_win
   bool _wx_win_got = false;          // the sensor it was for was heard
@@ -694,8 +695,8 @@ private:
   // copy (which pauses them). The one on holds it (helpers/SharedBlock.h); claimed and released in each
   // feature's apply*(), which MyMeshListens.cpp runs. A feature whose state accessor gives NULL doesn't
   // hold it: its lists are empty.
-  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR, HOLD_METER };
-  SharedBlock<MaxSize<AirState, MetarState, MeterState>::value> _shared;
+  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR, HOLD_METER, HOLD_WX };
+  SharedBlock<MaxSize<AirState, MetarState, MeterState, wxsensor::Tracker>::value> _shared;
 };
 
 extern MyMesh the_mesh;
