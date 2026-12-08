@@ -77,7 +77,20 @@ void MyMesh::resumeListens() {
   if (!_listens_paused) return;
   _listens_paused = false;
   if (_mt_active) {
-    applyMeshtastic();
+    applyMeshtastic();   // takes the shared block back if a clone copy had it
     applyRadioPrefs();
   }
+  reclaimListens();
+}
+
+// The listen that's on gets the shared block back, empty, if a clone copy took it (helpers/SharedBlock.h).
+// Its apply*() claims a fresh block when it finds it isn't holding one.
+void MyMesh::reclaimListens() {
+  if (_listens_paused) return;
+#if defined(USE_LR2021)
+  if (_wx_active && !wxTracker()) applyWeather();
+  if (_air_active && !airState()) applyAircraft();
+  if (_metar_active && !metarState()) applyMetar();
+  if (_meter_active && !meterState()) applyMeters();
+#endif
 }

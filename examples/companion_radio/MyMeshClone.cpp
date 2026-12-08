@@ -32,9 +32,6 @@
 enum { CF_IDENTITY = 1, CF_PREFS, CF_CONTACTS, CF_CHANNELS, CF_CRYPTO_A, CF_CRYPTO_B };
 static const uint8_t CLONE_IDS[] = { CF_IDENTITY, CF_PREFS, CF_CONTACTS, CF_CHANNELS, CF_CRYPTO_A, CF_CRYPTO_B };
 
-static clonelink::Session xfer;
-static clonelink::BundleSource xfer_src;
-static clonelink::BundleSink xfer_sink;
 static char xfer_code[clonelink::CODE_LEN + 1];
 static uint8_t xfer_identity[96];    // the identity, sent or received (kept in RAM, never in a temp file)
 static int xfer_identity_len = 0;
@@ -54,12 +51,14 @@ static const char* modeName(uint8_t m) { return m == clonelink::M_FLRC ? "FLRC" 
 struct CloneIo : clonelink::Io {
   MyMesh* mesh;
   bool send(const uint8_t* f, int len) override {
-    if (xfer.mode() != clonelink::M_FLRC) {
+    MyMesh::CloneState* cs = mesh->cloneState();
+    if (!cs) return false;
+    if (cs->xfer.mode() != clonelink::M_FLRC) {
       while (micros() - xfer_rx_us < CLONE_TURN_GFSK_US) { }
     }
     bool ok = mesh->_radio->linkSend(f, len);
     if (ok) xfer_tx++; else xfer_tx_fail++;
-    delayMicroseconds(xfer.mode() == clonelink::M_FLRC ? CLONE_GAP_US : CLONE_GAP_GFSK_US);
+    delayMicroseconds(cs->xfer.mode() == clonelink::M_FLRC ? CLONE_GAP_US : CLONE_GAP_GFSK_US);
     return ok;
   }
   void random(uint8_t* buf, int len) override { EntropyPool::generate(buf, len); }
@@ -183,6 +182,7 @@ static float linkFreq(float mesh_mhz) {
 }
 
 bool MyMesh::handleCloneTransferCommand(const char* command, char* reply) {
+  CloneState* cs = cloneState();   // held while a copy runs
   bool recv = strncmp(command, "clone receive", 13) == 0 && (command[13] == 0 || command[13] == ' ');
   bool send = strncmp(command, "clone send", 10) == 0 && (command[10] == 0 || command[10] == ' ');
   if (_xfer_on && (strcmp(command, "clone") == 0 || strcmp(command, "get clone") == 0)) {
@@ -191,14 +191,14 @@ bool MyMesh::handleCloneTransferCommand(const char* command, char* reply) {
     _radio->linkStats(&ok, &bad, &restarts);
     // reply holds 160 (MyMesh's reply_buf is 166)
     snprintf(reply, 160, "Copy %s (%s, code %s, %.1f MHz %s): %lu bytes, %lu resent, frames %lu/%lu, failed %lu, CRC %lu, restarts %lu, weakest %.0f, peer %.0f dBm",
-             st[xfer.state()], _xfer_sender ? "sending" : "receiving", xfer_code, _xfer_freq, modeName(xfer.mode()),
-             (unsigned long)xfer.done(), (unsigned long)xfer.resent(), (unsigned long)xfer_rx, (unsigned long)xfer_tx,
-             (unsigned long)xfer_tx_fail, (unsigned long)bad, (unsigned long)restarts, xfer.weakest(), xfer.peerRssi());
+             st[cs->xfer.state()], _xfer_sender ? "sending" : "receiving", xfer_code, _xfer_freq, modeName(cs->xfer.mode()),
+             (unsigned long)cs->xfer.done(), (unsigned long)cs->xfer.resent(), (unsigned long)xfer_rx, (unsigned long)xfer_tx,
+             (unsigned long)xfer_tx_fail, (unsigned long)bad, (unsigned long)restarts, cs->xfer.weakest(), cs->xfer.peerRssi());
     return true;
   }
   if (strcmp(command, "clone stop") == 0) {
     if (!_xfer_on) { strcpy(reply, "No copy running."); return true; }
-    xfer.abort(millis());
+    cs->xfer.abort(millis());
     cloneFinish();
     strcpy(reply, "Stopped. This radio is unchanged and back on the mesh.");
     return true;
@@ -236,6 +236,8 @@ bool MyMesh::handleCloneTransferCommand(const char* command, char* reply) {
     return true;
   }
 
+  // the copy takes the shared block: whatever listen is on loses its lists until the copy ends
+  cs = _shared.claim<CloneState>(HOLD_CLONE);
   xfer_io.mesh = this;
   xfer_files.mesh = this;
   xfer_files.close();
@@ -249,7 +251,11 @@ bool MyMesh::handleCloneTransferCommand(const char* command, char* reply) {
     saveChannels();
     if (_crypto_save_pending && !_crypto_lost) { _crypto_save_pending = false; saveCryptoPolicies(); }
     xfer_identity_len = (int)self_id.writeTo(xfer_identity, sizeof(xfer_identity));
-    if (!xfer_src.init(&xfer_files, CLONE_IDS, sizeof(CLONE_IDS))) { strcpy(reply, "Error: couldn't read this radio's files"); return true; }
+    if (!cs->src.init(&xfer_files, CLONE_IDS, sizeof(CLONE_IDS))) {
+      cloneRelease();
+      strcpy(reply, "Error: couldn't read this radio's files");
+      return true;
+    }
   } else {
     // 6 digits, all equally likely
     const uint32_t limit = 0xFFFFFFFFu - (0xFFFFFFFFu % 1000000u);
@@ -257,12 +263,13 @@ bool MyMesh::handleCloneTransferCommand(const char* command, char* reply) {
     do { EntropyPool::generate((uint8_t*)&r, sizeof(r)); } while (r >= limit);
     snprintf(code, sizeof(code), "%06lu", (unsigned long)(r % 1000000u));
     xfer_files.removeTemps();
-    xfer_sink.init(&xfer_files, CLONE_MAX_FILE);
+    cs->sink.init(&xfer_files, CLONE_MAX_FILE);
   }
   strcpy(xfer_code, code);
 
   pauseListens();   // the link has the radio to itself: no Meshtastic scanner, no other listens
   if (!_radio->linkStart(mhz, CLONE_TX_DBM)) {
+    _shared.release(HOLD_CLONE);
     resumeListens();
     strcpy(reply, "Error: couldn't start the radio link");
     return true;
@@ -276,13 +283,13 @@ bool MyMesh::handleCloneTransferCommand(const char* command, char* reply) {
   _xfer_freq = mhz;
   _xfer_ok_at = 0;
   if (send) {
-    xfer.startSend(&xfer_io, &xfer_src, xfer_code, millis());
-    xfer.setMinRssi(CLONE_MIN_RSSI);
+    cs->xfer.startSend(&xfer_io, &cs->src, xfer_code, millis());
+    cs->xfer.setMinRssi(CLONE_MIN_RSSI);
     snprintf(reply, 160, "Copying this radio (%lu KB) to the one showing %s, on %.1f MHz. The mesh pauses until it's done.",
-             (unsigned long)((xfer_src.size() + 1023) / 1024), xfer_code, mhz);
+             (unsigned long)((cs->src.size() + 1023) / 1024), xfer_code, mhz);
   } else {
-    xfer.startReceive(&xfer_io, &xfer_sink, xfer_code, millis(), CLONE_WAIT_MS);
-    xfer.setMinRssi(CLONE_MIN_RSSI);
+    cs->xfer.startReceive(&xfer_io, &cs->sink, xfer_code, millis(), CLONE_WAIT_MS);
+    cs->xfer.setMinRssi(CLONE_MIN_RSSI);
     snprintf(reply, 160, "Waiting 5 min to become a copy: its key, contacts, channels and settings replace this radio's. "
              "On the radio to copy, send: clone send %s", xfer_code);
   }
@@ -290,6 +297,12 @@ bool MyMesh::handleCloneTransferCommand(const char* command, char* reply) {
 }
 
 void MyMesh::cloneLoop() {
+  CloneState* cs = cloneState();
+  if (!cs) {   // can't happen: the copy holds the block until cloneFinish()
+    _xfer_on = false;
+    resumeListens();
+    return;
+  }
   uint8_t buf[256];
   float rssi = 0;
   // while frames keep coming (a burst), stay here: the radio holds one at a time. The receiver waits
@@ -305,56 +318,64 @@ void MyMesh::cloneLoop() {
       // test builds: the sender acts as if its 2nd ACK was lost on air, once
       if (_xfer_sender && buf[2] == clonelink::T_ACK && ++xfer_test_acks == 2) continue;
 #endif
-      xfer.onFrame(buf, n, rssi, millis());
+      cs->xfer.onFrame(buf, n, rssi, millis());
       last = millis();
       if (millis() - start >= 1000) break;
       continue;
     }
-    if (_xfer_sender || xfer.state() != clonelink::TRANSFER) break;
+    if (_xfer_sender || cs->xfer.state() != clonelink::TRANSFER) break;
     // the gap between frames; and right after our ACK, the time until the next burst starts
-    uint32_t gap = xfer.mode() == clonelink::M_FLRC ? 6 : 60;
+    uint32_t gap = cs->xfer.mode() == clonelink::M_FLRC ? 6 : 60;
     if (millis() - last >= gap || millis() - start >= 1000) break;
   }
-  xfer.tick(millis());
+  cs->xfer.tick(millis());
 
-  if (xfer.state() == clonelink::DONE_OK && !_xfer_sender) {
+  if (cs->xfer.state() == clonelink::DONE_OK && !_xfer_sender) {
     if (_xfer_ok_at == 0) _xfer_ok_at = millis();
     if (millis() - _xfer_ok_at < CLONE_COMMIT_MS) return;   // answer repeats of DONE meanwhile
   }
-  if (!xfer.active()) cloneFinish();
+  if (!cs->xfer.active()) cloneFinish();
 }
 
 void MyMesh::cloneFinish() {
   if (!_xfer_on) return;
+  CloneState* cs = cloneState();
   xfer_files.close();
   _radio->linkStop();
   radio_driver.setTxPower(_prefs.tx_power_dbm);
   _xfer_on = false;
-  resumeListens();
+  if (!cs) { resumeListens(); return; }
   char msg[200];
-  uint32_t kb = (xfer.total() + 1023) / 1024;
-  uint32_t ms = xfer.finishedAt() - xfer.startedAt();
-  if (xfer.state() == clonelink::DONE_OK && _xfer_sender) {
+  uint32_t kb = (cs->xfer.total() + 1023) / 1024;
+  uint32_t ms = cs->xfer.finishedAt() - cs->xfer.startedAt();
+  if (cs->xfer.state() == clonelink::DONE_OK && _xfer_sender) {
     snprintf(msg, sizeof(msg), "Copied to the other radio: %lu KB in %lu.%lu s over %s (%lu chunks resent). It restarts as a "
              "backup of this one, which is now the main radio.", (unsigned long)kb, (unsigned long)(ms / 1000),
-             (unsigned long)(ms % 1000 / 100), modeName(xfer.dataMode()), (unsigned long)xfer.resent());
+             (unsigned long)(ms % 1000 / 100), modeName(cs->xfer.dataMode()), (unsigned long)cs->xfer.resent());
     consoleNote(msg);
     sendClaim();   // in case another radio with this key is about: this one is main
-  } else if (xfer.state() == clonelink::DONE_OK) {
+  } else if (cs->xfer.state() == clonelink::DONE_OK) {
     if (cloneCommit()) {
       delay(200);
       board.reboot();   // doesn't return
     }
     consoleNote("The copy arrived, but couldn't be saved. This radio may be partly changed: check it, or copy again.");
   } else {
-    snprintf(msg, sizeof(msg), "Copy failed: %s.%s", clonelink::failText(xfer.fail()),
+    snprintf(msg, sizeof(msg), "Copy failed: %s.%s", clonelink::failText(cs->xfer.fail()),
              _xfer_sender ? "" : " This radio is unchanged.");
     if (!_xfer_sender) xfer_files.removeTemps();
     consoleNote(msg);
   }
   memset(xfer_identity, 0, sizeof(xfer_identity));
   xfer_identity_len = 0;
-  xfer.reset();
+  _shared.release(HOLD_CLONE);   // after the last use of the copy's state
+  resumeListens();               // the listen that's on gets the block back
+}
+
+// a copy that never started: the block goes back to the listen that's on
+void MyMesh::cloneRelease() {
+  _shared.release(HOLD_CLONE);
+  reclaimListens();
 }
 
 // The contacts as /contacts3 records (helpers/ContactChunks.h), the ones saveContacts() keeps, in order.
@@ -386,7 +407,8 @@ int MyMesh::contactsStreamRead(uint32_t off, uint8_t* buf, int len) {
 // receiver: the copy checked out. Replace this radio's files with it, keeping what belongs to this
 // board (transmit power, receiver gains, BLE PIN, GPS) and its own clone tag; it becomes a backup.
 bool MyMesh::cloneCommit() {
-  if (!xfer_sink.complete() || xfer_identity_len == 0 || xfer_absent[CF_PREFS] || xfer_absent[CF_IDENTITY]) return false;
+  CloneState* cs = cloneState();
+  if (!cs || !cs->sink.complete() || xfer_identity_len == 0 || xfer_absent[CF_PREFS] || xfer_absent[CF_IDENTITY]) return false;
   mesh::LocalIdentity id;
   id.readFrom(xfer_identity, xfer_identity_len);
 

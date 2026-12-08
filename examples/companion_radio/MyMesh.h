@@ -45,6 +45,7 @@
 #include <helpers/CloneCoordinator.h>
 #include <helpers/WellKnownChannel.h>
 #include <helpers/SharedBlock.h>
+#include <helpers/CloneTransfer.h>
 #include <target.h>
 
 /* ---------------------------------- CONFIGURATION ------------------------------------- */
@@ -524,6 +525,13 @@ private:
   friend struct CloneIo;
   friend struct CloneFiles;
   bool _xfer_on = false;
+  struct CloneState {     // a copy's link and files: in the shared block while it runs (MyMeshClone.cpp)
+    clonelink::Session xfer;
+    clonelink::BundleSource src;
+    clonelink::BundleSink sink;
+  };
+  CloneState* cloneState() { return _shared.get<CloneState>(HOLD_CLONE); }
+  void cloneRelease();
   bool _xfer_sender = false;
   uint32_t _xfer_ok_at = 0;          // receiver: when the copy checked out (commit a moment later)
   float _xfer_freq = 0;
@@ -696,8 +704,9 @@ private:
   // copy (which pauses them). The one on holds it (helpers/SharedBlock.h); claimed and released in each
   // feature's apply*(), which MyMeshListens.cpp runs. A feature whose state accessor gives NULL doesn't
   // hold it: its lists are empty.
-  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR, HOLD_METER, HOLD_WX, HOLD_MT };
-  SharedBlock<MaxSize<AirState, MetarState, MeterState, wxsensor::Tracker, meshtastic::Receiver>::value> _shared;
+  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR, HOLD_METER, HOLD_WX, HOLD_MT, HOLD_CLONE };
+  SharedBlock<MaxSize<AirState, MetarState, MeterState, wxsensor::Tracker, meshtastic::Receiver, CloneState>::value> _shared;
+  void reclaimListens();
 };
 
 extern MyMesh the_mesh;
