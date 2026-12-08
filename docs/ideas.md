@@ -119,18 +119,18 @@ buffers; member sizes from `ptype/o class MyMesh` in gdb on a build with `-g`):
 | Weather sensors (`wxsensor::Tracker _wx`) | 1.1 KB |
 | Total | about 22 KB |
 
-**Plan: one shared block.** Only one listening feature runs at a time, and a clone copy pauses whichever
-it is (`MyMeshListens.cpp`: `listenOthersOff`, `pauseListens`). So reserve one fixed block the size of the
-biggest user (clone, 7.5 KB); the feature that is on builds its state in it, and turning it off or
-switching hands the block over. Saves about 14.5 KB whatever is on or off.
+**Done (Dec 2026, branch `ram-share`): one shared block.** `helpers/SharedBlock.h` reserves one fixed
+block the size of the biggest user (clone's link, 7.2 KB). The listen that's on, or a clone copy, holds it;
+each feature reaches its state through an accessor that gives NULL when it doesn't hold the block, and
+claims it in its `apply*()`. A copy takes it from the listen that's on and gives it back on every way it
+ends (`reclaimListens()`). X1 Bluetooth companion: 185,840 → 171,952 B of fixed RAM (−13.9 KB).
 
-- No dynamic allocation, so no out-of-memory path and no fragmentation.
-- One owner check, kept in `MyMeshListens.cpp`, which already knows which feature is on.
-- About 110 places in five files (`MyMeshAircraft`, `Weather`, `Metar`, `Meters`, `Meshtastic`) reach these
-  tables directly and would go through the block.
-- Behaviour change: a feature's lists empty when it is switched off or another takes over, and a clone
-  copy while aircraft is on empties the plane list. Check first how long the weather-sensor tracker
-  takes to relearn its sensors.
+- Behaviour change: a feature's lists empty when it is switched off, when another takes over, and during
+  a clone copy. Weather scans for its sensors again after a copy (how long it takes to find them wasn't
+  measured: no sensor was in range of the attic boards).
+- Tested 7 Dec on receiver 4 and HQ: each listen on in turn, switching, lists read while off, a copy
+  started and stopped mid-listen, a copy that failed to start, a reboot with Meshtastic on. Every
+  hand-over worked. It also found issue 47 (listens deaf after a copy, also on the old build).
 - Not in the group: damaged-packet repair (about 2.7 KB) and the frequency fingerprint table (0.4 KB)
   run alongside normal mesh traffic.
 
