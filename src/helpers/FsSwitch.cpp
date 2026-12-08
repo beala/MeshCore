@@ -632,7 +632,11 @@ void report(char* reply, size_t max) {
                                        "no room to switch" };
   static const char* const fsn[] = { "InternalFS", "ExtraFS" };
   int o = 0;
+#ifdef QSPIFLASH
+  int n = 1;   // contacts and channels are on the QSPI chip, which littlefs converts itself (lfs_migrate)
+#else
   int n = internalfs_location[0] == EXTRA_ADDR ? 1 : 2;   // moved InternalFS: no ExtraFS (it took its place)
+#endif
   for (int i = 0; i < n && o < (int) max; i++) {
     const Result& r = result[i];
     int w = snprintf(reply + o, max - o, "%s%s 0x%lX: %s", i ? "; " : "> ", fsn[i],
@@ -647,6 +651,9 @@ void report(char* reply, size_t max) {
       if (o < (int) max) { w = snprintf(reply + o, max - o, ")"); if (w > 0) o += w; }
     }
   }
+#ifdef QSPIFLASH
+  if (o < (int) max) snprintf(reply + o, max - o, "; contacts on the QSPI chip");
+#endif
 }
 
 }  // namespace fsswitch
