@@ -42,6 +42,7 @@
 #include <helpers/StaticPoolPacketManager.h>
 #include <helpers/CloneCoordinator.h>
 #include <helpers/WellKnownChannel.h>
+#include <helpers/SharedBlock.h>
 #include <target.h>
 
 /* ---------------------------------- CONFIGURATION ------------------------------------- */
@@ -498,8 +499,11 @@ private:
     uint8_t bands;   // where it's been heard: 1 = 978, 2 = 1090
   };
   static const int MAX_PLANES = 48;   // near a busy airport 1090 MHz hears dozens within 5 minutes
-  Plane _planes[MAX_PLANES];
-  int _n_planes = 0;
+  struct AirState {       // in the shared block while aircraft is on (MyMeshListens.cpp)
+    Plane planes[MAX_PLANES];
+    int n;
+  };
+  AirState* airState() { return _shared.get<AirState>(HOLD_AIR); }
   bool _air_active = false, _air_forever = false, _air_listening = false;
   uint32_t _air_next = 0, _air_heard = 0, _air_bad = 0, _air_fixed = 0, _air_shown = 0, _air_listen_ms = 0, _air_since = 0;
   uint32_t _air_heard_1090 = 0;
@@ -670,6 +674,13 @@ private:
   bool weatherShown(const wxsensor::Reading& r) const;
   void showWeather(const char* text, int8_t snr_x4);
   mesh::Radio::FskListen weatherListen(uint8_t proto) const;
+
+  // One block of RAM for the features that never run together: the listens (one at a time) and a clone
+  // copy (which pauses them). The one on holds it (helpers/SharedBlock.h); claimed and released in each
+  // feature's apply*(), which MyMeshListens.cpp runs. A feature whose state accessor gives NULL doesn't
+  // hold it: its lists are empty.
+  enum : uint8_t { HOLD_AIR = 1 };
+  SharedBlock<MaxSize<AirState>::value> _shared;
 };
 
 extern MyMesh the_mesh;

@@ -77,13 +77,18 @@ void MyMesh::applyAircraft() {
   if (!_prefs.air.en) {
     if (_air_listening) _radio->stopFskListen();
     _air_active = _air_listening = _air_forever = false;
+    _shared.release(HOLD_AIR);
     return;
   }
   _air_active = _radio->startFskListen(uatListen(_prefs.air.freq), 1);   // probe: radios without FSK listens say no
   _radio->stopFskListen();
   _air_listening = false;
-  if (_air_active && !was) {
-    _n_planes = 0;
+  if (!_air_active) {
+    _shared.release(HOLD_AIR);
+    return;
+  }
+  if (!was || !airState()) {   // just turned on, or back from a clone copy (which took the block)
+    _shared.claim<AirState>(HOLD_AIR);   // no aircraft yet
     _air_heard = _air_heard_1090 = _air_bad = _air_fixed = _air_shown = _air_listen_ms = 0;
     _air_since = millis();
     _air_next = millis();
@@ -179,10 +184,14 @@ bool MyMesh::aircraftWanted(const Plane& p, uint32_t* dist) const {
 // One post for the aircraft heard since the last one, closest (or lowest) first:
 // "Nearby: N713SA 5,300 ft 2.1 mi N; N25430 6,100 ft 4.0 mi NE (+12 higher or farther)"
 void MyMesh::postAircraftDigest(uint32_t now) {
+  AirState* as = airState();
+  if (!as) return;
+  Plane* const planes = as->planes;
+  const int n_planes = as->n;
   int idx[MAX_PLANES], n = 0, others = 0;
   uint32_t key[MAX_PLANES];
-  for (int i = 0; i < _n_planes; i++) {
-    const Plane& p = _planes[i];
+  for (int i = 0; i < n_planes; i++) {
+    const Plane& p = planes[i];
     if ((int32_t)(p.heard_at - _air_digest_from) < 0) continue;   // not heard since the last digest
     uint32_t d;
     if (!aircraftWanted(p, &d)) { others++; continue; }
@@ -203,7 +212,7 @@ void MyMesh::postAircraftDigest(uint32_t now) {
   int listed = 0;
   bool here = _prefs.node_lat != 0 || _prefs.node_lon != 0;
   for (int k = 0; k < n; k++) {
-    const Plane& p = _planes[idx[k]];
+    const Plane& p = planes[idx[k]];
     char e[64], alt[16];
     int w;
     if (p.callsign[0]) w = snprintf(e, sizeof(e), "%s %s", listed ? ";" : "", p.callsign);
@@ -236,15 +245,19 @@ void MyMesh::postAircraftDigest(uint32_t now) {
 void MyMesh::aircraftTestTick(uint32_t now) {
   if (_air_test_n == 0 || (_air_test_at && now - _air_test_at < 1000)) return;
   _air_test_at = now;
+  AirState* as = airState();
+  if (!as) return;
+  Plane* const planes = as->planes;
+  int& n_planes = as->n;
   bool here = _prefs.node_lat != 0 || _prefs.node_lon != 0;
   float lat0 = here ? _prefs.node_lat : 39.8561f, lon0 = here ? _prefs.node_lon : -104.6737f;
   for (int k = 0; k < _air_test_n; k++) {
     uint32_t addr = 0xF0F000 + k;
     Plane* p = NULL;
-    for (int i = 0; i < _n_planes; i++) if (_planes[i].address == addr) { p = &_planes[i]; break; }
+    for (int i = 0; i < n_planes; i++) if (planes[i].address == addr) { p = &planes[i]; break; }
     if (!p) {
-      if (_n_planes >= MAX_PLANES) return;
-      p = &_planes[_n_planes++];
+      if (n_planes >= MAX_PLANES) return;
+      p = &planes[n_planes++];
       memset(p, 0, sizeof(*p));
       p->address = addr;
       p->first_at = now;
@@ -279,6 +292,10 @@ void MyMesh::aircraftTestTick(uint32_t now) {
 
 void MyMesh::aircraftLoop() {
   if (!_air_active) return;
+  AirState* as = airState();
+  if (!as) return;
+  Plane* const planes = as->planes;
+  int& n_planes = as->n;
   uint32_t now = millis();
 #ifdef AIR_TEST
   aircraftTestTick(now);
@@ -304,28 +321,28 @@ void MyMesh::aircraftLoop() {
       if (fixed) _air_fixed++;
     }
     Plane* p = NULL;
-    for (int i = 0; i < _n_planes; i++) if (_planes[i].address == r.address) { p = &_planes[i]; break; }
+    for (int i = 0; i < n_planes; i++) if (planes[i].address == r.address) { p = &planes[i]; break; }
     bool is_new = p == NULL;
     if (is_new) {
-      if (_n_planes < MAX_PLANES) {
-        p = &_planes[_n_planes++];
+      if (n_planes < MAX_PLANES) {
+        p = &planes[n_planes++];
       } else {
         // full: make room. Drop one outside the range and height limits (or with no position yet) if
         // there is one, else the one heard longest ago. Busy airspace can hold more aircraft than
         // fit: this keeps the nearby ones steady, and the far ones take turns.
         int pick = -1;
         bool pick_wanted = true;
-        for (int i = 0; i < _n_planes; i++) {
-          bool wanted = aircraftWanted(_planes[i], NULL);
+        for (int i = 0; i < n_planes; i++) {
+          bool wanted = aircraftWanted(planes[i], NULL);
           if (pick < 0 || (pick_wanted && !wanted) ||
-              (wanted == pick_wanted && (int32_t)(_planes[i].heard_at - _planes[pick].heard_at) < 0)) {
+              (wanted == pick_wanted && (int32_t)(planes[i].heard_at - planes[pick].heard_at) < 0)) {
             pick = i;
             pick_wanted = wanted;
           }
         }
         // out of the list, the others keeping their order (apps read it a page at a time)
-        memmove(&_planes[pick], &_planes[pick + 1], (_n_planes - pick - 1) * sizeof(Plane));
-        p = &_planes[_n_planes - 1];
+        memmove(&planes[pick], &planes[pick + 1], (n_planes - pick - 1) * sizeof(Plane));
+        p = &planes[n_planes - 1];
       }
       memset(p, 0, sizeof(*p));
       p->address = r.address;
@@ -367,8 +384,8 @@ void MyMesh::aircraftLoop() {
       _air_digest_from = now;
     }
   } else {
-    for (int i = 0; i < _n_planes; i++) {
-      Plane& p = _planes[i];
+    for (int i = 0; i < n_planes; i++) {
+      Plane& p = planes[i];
       // give the callsign up to 20 s to arrive so the post reads "N123AB: ..." rather than the address
       if (p.posted || !p.last.has_pos || (!p.callsign[0] && now - p.first_at < 20000)) continue;
       p.posted = true;
@@ -386,12 +403,12 @@ void MyMesh::aircraftLoop() {
 
   // forget aircraft long gone (the others keep their order: apps read the list a page at a time)
   int kept = 0;
-  for (int i = 0; i < _n_planes; i++) {
-    if (now - _planes[i].heard_at > AIR_GONE_MS) continue;
-    if (kept != i) _planes[kept] = _planes[i];
+  for (int i = 0; i < n_planes; i++) {
+    if (now - planes[i].heard_at > AIR_GONE_MS) continue;
+    if (kept != i) planes[kept] = planes[i];
     kept++;
   }
-  _n_planes = kept;
+  n_planes = kept;
 
   // the radio's listen
   int st = _radio->fskListenState();
@@ -424,6 +441,10 @@ static bool airOnOff(const char* s, bool* on) {
 
 bool MyMesh::handleAircraftCommand(const char* command, char* reply) {
   bool on;
+  AirState* as = airState();   // NULL while aircraft is off or a clone copy has the block: no aircraft
+  Plane* const planes = as ? as->planes : NULL;
+  int no_planes = 0;
+  int& n_planes = as ? as->n : no_planes;
   if (strcmp(command, "air") == 0 || strcmp(command, "get air") == 0) {
     char listen[24], range[16], bands[40];
     if (_air_forever) strcpy(listen, "all the time");
@@ -455,9 +476,9 @@ bool MyMesh::handleAircraftCommand(const char* command, char* reply) {
     int start = command[12] ? atoi(&command[13]) : 0;
     if (start < 0) start = 0;
     uint32_t now = millis();
-    int n = snprintf(reply, AIR_LIST_MAX, "> %d %d", _n_planes, start);
-    for (int i = start; i < _n_planes; i++) {
-      const Plane& p = _planes[i];
+    int n = snprintf(reply, AIR_LIST_MAX, "> %d %d", n_planes, start);
+    for (int i = start; i < n_planes; i++) {
+      const Plane& p = planes[i];
       const uat::Report& r = p.last;
       char pos[24] = ",", alt[12] = "", spd[16] = ",", vs[8] = "", rec[96];
       if (r.has_pos) snprintf(pos, sizeof(pos), "%ld,%ld", (long) r.lat_e5, (long) r.lon_e5);
@@ -482,8 +503,8 @@ bool MyMesh::handleAircraftCommand(const char* command, char* reply) {
     if (!_air_active) { strcpy(reply, "Error: aircraft is off ('air on')"); return true; }
     int n = strcmp(&command[8], " off") == 0 ? 0 : command[8] ? atoi(&command[9]) : 6;
     if (n < 0 || n > MAX_PLANES) { sprintf(reply, "Error: 0-%d aircraft", MAX_PLANES); return true; }
-    for (int i = 0; i < _n_planes;) {   // take away the old ones
-      if ((_planes[i].address & 0xFFFF00) == 0xF0F000) _planes[i] = _planes[--_n_planes];
+    for (int i = 0; i < n_planes;) {   // take away the old ones
+      if ((planes[i].address & 0xFFFF00) == 0xF0F000) planes[i] = planes[--n_planes];
       else i++;
     }
     _air_test_n = n;
@@ -493,14 +514,14 @@ bool MyMesh::handleAircraftCommand(const char* command, char* reply) {
   }
 #endif
   if (strcmp(command, "get air.planes") == 0) {
-    if (_n_planes == 0) { strcpy(reply, "> none heard in the last 5 min"); return true; }
+    if (n_planes == 0) { strcpy(reply, "> none heard in the last 5 min"); return true; }
     int n = sprintf(reply, ">");
     uint32_t now = millis();
-    for (int i = 0; i < _n_planes; i++) {
+    for (int i = 0; i < n_planes; i++) {
       char d[96];
-      describePlane(_planes[i], d, sizeof(d));
+      describePlane(planes[i], d, sizeof(d));
       int room = AIR_REPLY_MAX - n;
-      int w = snprintf(&reply[n], room, "%s %s (%lus)", i ? ";" : "", d, (unsigned long)((now - _planes[i].heard_at) / 1000));
+      int w = snprintf(&reply[n], room, "%s %s (%lus)", i ? ";" : "", d, (unsigned long)((now - planes[i].heard_at) / 1000));
       if (w < 0 || w >= room) { reply[n] = 0; break; }
       n += w;
     }
@@ -511,7 +532,7 @@ bool MyMesh::handleAircraftCommand(const char* command, char* reply) {
     unsigned pct10 = up ? (unsigned)((uint64_t)_air_listen_ms * 1000 / up) : 0;
     sprintf(reply, "> %lu messages (%lu on 1090; %lu corrected, %lu bad), %d aircraft now, %lu posts, listening %u.%u%% of the time",
             (unsigned long)_air_heard, (unsigned long)_air_heard_1090, (unsigned long)_air_fixed, (unsigned long)_air_bad,
-            _n_planes, (unsigned long)_air_shown, pct10 / 10, pct10 % 10);
+            n_planes, (unsigned long)_air_shown, pct10 / 10, pct10 % 10);
     return true;
   }
   if (strncmp(command, "air dbg", 7) == 0) {   // air dbg <sync bits> <preamble detect bits> <rx bw kHz> <dev kHz> <kbps> | air dbg off
