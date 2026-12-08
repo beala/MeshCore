@@ -78,6 +78,15 @@ void flash_nrf5x_event_cb (uint32_t event) {
   }
 }
 
+// The semaphore the SoftDevice's flash events give. Made before the first flash op of any kind: the
+// core made it in fal_erase only, which was always first under littlefs 1's page cache, but littlefs 2
+// programs erased blocks directly (fal_sub_program), and a wait on a NULL semaphore read flash address
+// 0 as the queue: a hard fault in uxListRemove on the first save after boot with Bluetooth on.
+static bool ensure_sem(void) {
+  if ( _sem == NULL ) _sem = xSemaphoreCreateBinary();
+  return _sem != NULL;
+}
+
 // When soft device is enabled, flash ops are async
 // Eventual success is reported via callback, which we await
 static uint32_t wait_for_async_flash_op_completion(void) {
@@ -126,11 +135,7 @@ bool flash_nrf5x_erase(uint32_t addr)
 //--------------------------------------------------------------------+
 bool fal_erase (uint32_t addr)
 {
-  // Init semaphore for first call
-  if ( _sem == NULL ) {
-    _sem = xSemaphoreCreateBinary();
-    VERIFY(_sem);
-  }
+  VERIFY(ensure_sem());
 
   // Erase the page: Multiple attempts if needed
   for (uint8_t attempt = 0; attempt < MAX_RETRY; ++attempt) {
@@ -146,6 +151,7 @@ bool fal_erase (uint32_t addr)
 
 // helper for fal_program()
 bool fal_sub_program(uint32_t dst, void const * src, uint32_t len) {
+  VERIFY(ensure_sem());
   for (uint8_t attempt = 0; attempt < MAX_RETRY; ++attempt) {
     if (NRF_SUCCESS == sd_flash_write((uint32_t*) dst, (uint32_t const *) src, len/4)) {
       if (NRF_SUCCESS == wait_for_async_flash_op_completion()) {
