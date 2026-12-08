@@ -1,3 +1,4 @@
+#include "UptimeText.h"
 #include "FlashWear.h"
 #include <Arduino.h>
 #include "CommonCLI.h"
@@ -219,6 +220,8 @@ void CommonCLI::handleCommand(uint32_t sender_timestamp, char* command, char* re
       if (!_board->startOTAUpdate(_prefs->node_name, reply)) {
         strcpy(reply, "Error");
       }
+    } else if (strcmp(command, "uptime") == 0 || strcmp(command, "get uptime") == 0) {
+      formatUptime(*_board, _callbacks->getUptimeMillis(), reply);
     } else if (memcmp(command, "clock", 5) == 0) {
       uint32_t now = getRTCClock()->getCurrentTime();
       DateTime dt = DateTime(now);

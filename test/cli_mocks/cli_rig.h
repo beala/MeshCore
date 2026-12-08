@@ -61,6 +61,7 @@ public:
   void setTxPower(int8_t) override { }
   void formatNeighborsReply(char* reply) override { strcpy(reply, "-none-"); }
   void formatStatsReply(char* reply) override { strcpy(reply, "{}"); }
+  unsigned long getUptimeMillis() override { return 93784000UL; }   // 1d 2h 3m 4s
   void formatRadioStatsReply(char* reply) override { strcpy(reply, "{}"); }
   void formatPacketStatsReply(char* reply) override { strcpy(reply, "{}"); }
   mesh::LocalIdentity& getSelfId() override { return _id; }

@@ -1,3 +1,4 @@
+#include <helpers/UptimeText.h>
 #include <helpers/FlashWear.h>
 #include <helpers/KeyVaultStore.h>
 #include <helpers/FsSwitch.h>
@@ -3240,19 +3241,7 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
 #endif
 
   if (strcmp(command, "uptime") == 0 || strcmp(command, "get uptime") == 0) {
-    const int cap = 160;   // the smallest reply buffer handleCommand() is given is 166 bytes
-    unsigned long secs = _ms->getMillis() / 1000;
-    int n = sprintf(reply, "> up ");
-    if (secs >= 86400) n += sprintf(&reply[n], "%lud ", secs / 86400);
-    if (secs >= 3600) n += sprintf(&reply[n], "%luh ", (secs / 3600) % 24);
-    n += sprintf(&reply[n], "%lum %lus", (secs / 60) % 60, secs % 60);
-    if (board.isPwrMgtInitialised()) {   // why it last started, where the board can tell
-      n += snprintf(&reply[n], cap - n, ", started by: %s", board.getResetReasonString(board.getResetReason()));
-    }
-    const char* crash = board.getLastCrash();
-    if (crash && n < cap) n += snprintf(&reply[n], cap - n, ". The run before crashed: %s", crash);
-    int stack_free = board.getLoopStackFreeMin();   // least free main-loop stack since boot
-    if (stack_free >= 0 && n < cap) snprintf(&reply[n], cap - n, ". Stack: %d B free", stack_free);
+    formatUptime(board, _ms->getMillis(), reply);
     return true;
   }
 

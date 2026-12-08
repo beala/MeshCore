@@ -17,7 +17,7 @@ namespace {
 // command words, from the strings CommonCLI and CommonRadioPrefs compare against
 const char* const WORDS[] = {
   "adc.multiplier", "advert", "advert.interval", "advert.zerohop", "allow.read.only", "board",
-  "bootloader.ver", "bridge.baud", "bridge.channel", "bridge.delay", "bridge.enabled", "bridge.secret",
+  "bootloader.ver", "uptime", "bridge.baud", "bridge.channel", "bridge.delay", "bridge.enabled", "bridge.secret",
   "bridge.source", "bridge.type", "clear stats", "clock", "clock sync", "extra.sf", "fem_rxgain", "fem_txgain",
   "flood.advert.interval", "flood.max", "flood.max.advert", "flood.max.unscoped", "freq", "af",
   "agc.reset.interval", "cad", "direct.txdelay", "dutycycle", "flood.retry", "flood.retry.stats",
@@ -66,6 +66,12 @@ TEST(CommonCLI, EveryCommandFitsTheReplyBuffer) {
     }
   }
   EXPECT_GT(runs, 5000);
+}
+
+TEST(CommonCLI, Uptime) {
+  Rig rig;   // the rig reports 93,784,000 ms since boot
+  EXPECT_EQ("> up 1d 2h 3m 4s", rig.run("uptime"));
+  EXPECT_EQ("> up 1d 2h 3m 4s", rig.run("get uptime"));
 }
 
 TEST(CommonCLI, RegionsFillUpWithoutOverrun) {

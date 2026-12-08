@@ -224,6 +224,7 @@ public:
     strcpy(reply, "not supported");
   }
   void formatStatsReply(char *reply) override;
+  unsigned long getUptimeMillis() override { return _ms->getMillis(); }
   void formatRadioStatsReply(char *reply) override;
   void formatPacketStatsReply(char *reply) override;
   void startRegionsLoad() override;

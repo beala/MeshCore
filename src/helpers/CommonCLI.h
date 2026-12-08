@@ -314,6 +314,7 @@ public:
     // no op by default
   };
   virtual void formatStatsReply(char *reply) = 0;
+  virtual unsigned long getUptimeMillis() = 0;   // since boot, for "uptime"
   virtual void formatRadioStatsReply(char *reply) = 0;
   virtual void formatPacketStatsReply(char *reply) = 0;
   virtual mesh::LocalIdentity& getSelfId() = 0;
