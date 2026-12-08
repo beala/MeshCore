@@ -88,6 +88,10 @@ void MyMesh::resumeListens() {
 void MyMesh::reclaimListens() {
   if (_listens_paused) return;
 #if defined(USE_LR2021)
+  if (_mt_active && !mtReceiver()) {   // a copy that never got going (cloneRelease) leaves the scanner on
+    applyMeshtastic();
+    applyRadioPrefs();
+  }
   if (_wx_active && !wxTracker()) applyWeather();
   if (_air_active && !airState()) applyAircraft();
   if (_metar_active && !metarState()) applyMetar();
