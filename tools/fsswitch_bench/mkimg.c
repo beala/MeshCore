@@ -1,5 +1,6 @@
 // mkimg <in.bin> <out.bin> <block_count> <contacts> <blobs>: adds /contacts3 (N made-up contacts) and
-// /adv_blobs to a littlefs 1 image dumped from a radio, and lists what's there.
+// /adv_blobs to a littlefs 1 image dumped from a radio, and lists what's there. NEST=1 also adds
+// /fsdir/nested.bin (300 B).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,12 @@ int main(int argc, char** argv) {
     lfs_file_open(&l, &fl, "/adv_blobs", LFS_O_RDWR | LFS_O_CREAT);
     for (int i = 0; i < nb * 150; i++) { unsigned char b = r8(); lfs_file_write(&l, &fl, &b, 1); }
     lfs_file_close(&l, &fl);
+  }
+  if (getenv("NEST")) {   // NEST=1: a 300-byte file in a folder, for the switch's folder handling
+    lfs_file_t fl; lfs_mkdir(&l, "/fsdir");
+    if (lfs_file_open(&l, &fl, "/fsdir/nested.bin", LFS_O_RDWR | LFS_O_CREAT)) { printf("open failed\n"); return 1; }
+    unsigned char b[300]; for (int i = 0; i < 300; i++) b[i] = (unsigned char) i;
+    lfs_file_write(&l, &fl, b, sizeof b); lfs_file_close(&l, &fl);
   }
   printf("after:\n"); ls(&l, "/");
   lfs_unmount(&l);

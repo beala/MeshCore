@@ -252,8 +252,22 @@ uint32_t entryLen(const char* path, uint32_t data_len) { return (4 + (uint32_t) 
 
 // ---- writing back ----
 
+// The folders a path is in, made in the new filesystem (the switch keeps files two levels down; only
+// Bluetooth bond folders become flat names, newPath). Errors are left to the open that follows.
+void makeParents(Adafruit_LittleFS& fs, const char* path) {
+  char dir[KeyVault::MAX_PATH + 1];
+  for (const char* p = strchr(path + 1, '/'); p; p = strchr(p + 1, '/')) {
+    size_t l = (size_t) (p - path);
+    if (l >= sizeof(dir)) return;
+    memcpy(dir, path, l);
+    dir[l] = 0;
+    if (!fs.exists(dir)) fs.mkdir(dir);
+  }
+}
+
 // 0 written, 1 the open failed, 2 the write came up short
 int writeFile(Adafruit_LittleFS& fs, const char* path, const uint8_t* data, uint32_t len) {
+  makeParents(fs, path);
   File f = fs.open(path, FILE_O_WRITE);
   if (!f) return 1;
   f.seek(0);
@@ -273,6 +287,7 @@ struct ContactsOut {
   // had it, which DataStore::migrateToSecondaryFS moves there at boot if that one has none (chunk files
   // here would never be read)
   void runPlain() {
+    makeParents(*fs, CONTACTS);
     File f = fs->open(CONTACTS, FILE_O_WRITE);
     if (!f) { ok = false; return; }
     f.seek(0);
@@ -655,6 +670,7 @@ void switchMoved(CustomLFS2& fs) {
   if (!formatAndMount(fs)) { r.state = FAILED; delete[] items; return; }
   uint8_t buf[256];
   for (int i = 0; i < n; i++) {
+    makeParents(fs, items[i].path);
     File f = fs.open(items[i].path, FILE_O_WRITE);
     bool opened = (bool) f, ok = opened;
     if (ok) f.seek(0);

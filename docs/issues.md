@@ -411,19 +411,11 @@ These compound, so they are best fixed together.
     failed, so nothing was created;
   - the internal stage was overwritten by ExtraFS's stage; it had been under 18 KB.
 - **So the lost file** was `/contacts3` in InternalFS (a stale copy: fixed since, the switch drops it when
-  ExtraFS has contacts), or one file of ~6-16 KB. Neither is confirmed: a stale
+  ExtraFS has contacts), or one file of ~6-16 KB in a folder (also fixed since: the switch makes folders). Neither is confirmed: a stale
   internal `/contacts3` reproduced on the probe XIAO fails differently (chunk files are created and
   `get fs` counts contacts), and a plain big file's open succeeds unless it sits in a folder (below).
 - **Cost:** that file. Not the key or the settings (the vault restores those).
 - **Confirm:** `get fs` now names a failed file, its size and why: the next board like this says.
-
-### 45. The switch can't write back a file inside a folder (other than Bluetooth bonds)
-
-- **Where:** `fsswitch::walkCb` / `writeFile`. *fork*, **traced** (from the code, not run).
-- **What:** the walk lists files two folder levels down and keeps their paths; bond folders are mapped to
-  flat names, but nothing creates any other folder in the new filesystem, so such a file's open fails
-  ("not opened") and it is lost. No fluxcore firmware writes one today that I know of.
-- **Fix idea:** `mkdir` the parent folders before the write-back opens a nested file.
 
 ### 43. Clone copy fails when the receiver's own contacts and the incoming ones don't both fit
 
