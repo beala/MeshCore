@@ -413,6 +413,21 @@ These compound, so they are best fixed together.
 - **Fix idea:** write the files this firmware uses first and other roles' leftovers last, so the leftovers
   are the ones that don't fit.
 
+### 43. Clone copy fails when the receiver's own contacts and the incoming ones don't both fit
+
+- **Where:** `MyMeshClone.cpp`: the receiver writes the incoming contacts to `/clone_contacts` beside its own
+  chunk files and only removes those at the commit. *fork*, **seen** 7 Dec on littlefs 2 (`flash-room`):
+  HQ (272 contacts, 45 KB) to receiver 4 (241 contacts), both RAK3401 + NiceRF, contacts in the 100 KB
+  ExtraFS: "Copy failed: the receiving radio couldn't store the copy", receiver unchanged. With receiver
+  4's contacts removed first, the same copy went through (45 KB in 4.7 s over FLRC, receiver restarted as
+  the backup).
+- **Cost:** copying onto a radio that already holds a few hundred contacts fails on boards whose contacts
+  are in internal flash (RAK4631, T1, NiceRF ...). Nothing is lost; the copy just can't be done.
+- **Fix idea:** the receiver writes the incoming contacts as the new chunk files under a second name set and
+  swaps at the commit, or drops its own contacts once the whole copy has arrived and checked out (the key
+  and settings are what a failed copy must not touch; contacts come back from adverts). The plan's other
+  route, receiving into RAM (`docs/littlefs2_plan.md` change 5), needs ~53 KB of heap.
+
 ## More costs of the contacts save
 
 Additions to "Companions wear out their flash saving contacts" in [ideas.md](ideas.md).
