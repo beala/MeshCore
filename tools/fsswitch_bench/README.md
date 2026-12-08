@@ -11,6 +11,12 @@ can switch (5-1.3 port 2 on the bench). Images and firmware go in `$BENCH_DIR` (
   littlefs 1 from test/test_lfs1reader/lfs1;
 - `before_contacts.txt`: `meshcli contacts | sort` on the old firmware, for `check.sh`.
 
+**Set the reference radio to the bench frequency (908 MHz) before dumping `gold_int.bin`.** Every test boots
+from it, so anything a test sends (`meshcli advert`, a message) goes out on the reference's frequency: one
+left on the mesh's own frequency sends on the real mesh. (Companions don't advert at boot; repeaters do, so
+`gold_rep_int.bin` must be on 908 too.) To make one: `restore.sh` the littlefs 1 release, `reset run`,
+`meshcli set radio 908.0,62.5,7,5`, then halt and dump 0xED000.
+
 `restore.sh [hex]` puts the littlefs 1 state back (spare flash and vault blank) and flashes the build;
 `cut.sh <label> <gdb location> <hits to skip>` boots it, stops at the location (use `*0x<addr>` from
 `arm-none-eabi-nm`: the build has no line info), cuts USB power, and runs `check.sh`. With
