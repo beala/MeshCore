@@ -398,20 +398,41 @@ These compound, so they are best fixed together.
 ### 42. The littlefs 2 switch lost one file on a board with a mixed history
 
 - **Where:** `fsswitch::writeBack` (`src/helpers/FsSwitch.cpp`), InternalFS switched in place. *fork*, **seen**
-  once, 7 Dec, on MLAT receiver 4 (RAK3401 + NiceRF, B1D7F12129B23E95): `get fs` said "switched (6 files,
-  some failed)". That build didn't say which file. Name, radio settings and the key (also in the vault) came
-  through; ExtraFS switched with 241 contacts. HQ, with the same history (MLAT node, companion, clock-test
-  repeater), switched with no failure.
-- **Likely cause (not confirmed):** no room. The new InternalFS is 7 blocks of 4 KB; files over 512 B take a
-  block each. A board that has run several firmwares keeps their files (repeater ACL and settings, clock
-  files, companion files), and one more big file than fits fails its open or write. The file is lost: the
-  switch carries on and marks the filesystem switched.
-- **Cost:** the lost file's contents. Not the key or the settings: the vault holds them and restores them at boot if
-  they go missing. So it is one of the others: channels, a Bluetooth bond, another role's leftover files.
-- **Confirm:** `get fs` now names the file, its size and why (open or short write): watch it on boards with
-  a history, and rebuild that board's file set in `tools/flashsim` (`fit_v2`).
-- **Fix idea:** write the files this firmware uses first and other roles' leftovers last, so the leftovers
-  are the ones that don't fit.
+  once, 7 Dec, on MLAT receiver 4 (RAK3401 + NiceRF, B1D7F12129B23E95; MLAT node, companion, then clock-test
+  repeater): `get fs` said "switched (6 files, some failed)". The build didn't name the file (it does now).
+  HQ, with the same history, switched cleanly.
+- **What the flash still shows** (read over USB with a bench-only peek command, dumps in
+  `~/workspace/fs2-evidence/2026-12-07-receiver4`):
+  - written: `_main.id` 96 B, `com_prefs` 291, `prefs.json` (the repeater's JSON, ~1189 B: the repeater
+    and the companion both use that name), `s_contacts` 136, `mlat.cfg` 132, `clkcal` 16;
+  - the vault seed taken at the switch (its leftover bytes, offsets checked) held exactly those six. The
+    seed takes every staged file except `/contacts3` and files too big for it (over ~6 KB);
+  - the new filesystem's log (which keeps deleted names too) has no other name: the lost file's open
+    failed, so nothing was created;
+  - the internal stage was overwritten by ExtraFS's stage; it had been under 18 KB.
+- **So the lost file** was `/contacts3` in InternalFS, or one file of ~6-16 KB. Neither is confirmed: a stale
+  internal `/contacts3` reproduced on the probe XIAO fails differently (chunk files are created and
+  `get fs` counts contacts), and a plain big file's open succeeds unless it sits in a folder (below).
+- **Cost:** that file. Not the key or the settings (the vault restores those).
+- **Confirm:** `get fs` now names a failed file, its size and why: the next board like this says.
+
+### 44. A stale `/contacts3` in InternalFS makes the switch fail and fill InternalFS
+
+- **Where:** `fsswitch::writeBackCb` / `ContactsOut`. *fork*, **reproduced** 7 Dec on the probe XIAO.
+- **What:** `migrateToSecondaryFS` copies InternalFS's `/contacts3` to ExtraFS only when ExtraFS has none,
+  so a radio whose contacts moved to ExtraFS can keep an old copy in InternalFS. The switch writes it back
+  as chunk files into the 28 KB InternalFS: with 150 stale contacts, "1 failed: /contacts3 11761 B short
+  write, 100 contacts", and five partial chunk files left filling InternalFS (60 stale contacts fit).
+- **Fix idea:** when the board keeps contacts on ExtraFS and ExtraFS has contacts, drop InternalFS's
+  `/contacts3` in the switch (it's the leftover); else write it back as now.
+
+### 45. The switch can't write back a file inside a folder (other than Bluetooth bonds)
+
+- **Where:** `fsswitch::walkCb` / `writeFile`. *fork*, **traced** (from the code, not run).
+- **What:** the walk lists files two folder levels down and keeps their paths; bond folders are mapped to
+  flat names, but nothing creates any other folder in the new filesystem, so such a file's open fails
+  ("not opened") and it is lost. No fluxcore firmware writes one today that I know of.
+- **Fix idea:** `mkdir` the parent folders before the write-back opens a nested file.
 
 ### 43. Clone copy fails when the receiver's own contacts and the incoming ones don't both fit
 
