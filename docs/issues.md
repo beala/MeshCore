@@ -432,6 +432,20 @@ These compound, so they are best fixed together.
   and settings are what a failed copy must not touch; contacts come back from adverts). The plan's other
   route, receiving into RAM (`docs/littlefs2_plan.md` change 5), needs ~53 KB of heap.
 
+### 46. The key backup writes flash outside the filesystem's lock
+
+- **Where:** `src/helpers/KeyVaultStore.cpp`: the key backup writes through `flash_nrf5x_write()` and
+  `flash_nrf5x_flush()`, the core's single 4 KB page cache, from the main loop. Bluetooth bond saves
+  (`src/helpers/FlatBonds.cpp`) run in the Bluefruit callback task and write InternalFS, which takes the
+  filesystem's lock (`_lockFS`) and then the same page cache. The backup doesn't take that lock. *fork*,
+  from reading the code, **not seen**.
+- **Cost:** a settings save (which updates the backup) at the moment a phone pairs or reconnects could mix
+  the two writes in the one cached page: a damaged bond file, a damaged backup copy, or a page written to
+  the wrong place. It was one of two explanations for the X1's crash on 7 Dec; the other, the missing
+  flash semaphore, was found and fixed (7cb4e83e), and this one was never ruled out.
+- **Fix idea:** take InternalFS's lock around the backup's writes and flush (or a lock shared by every user
+  of the page cache).
+
 ## More costs of the contacts save
 
 Additions to "Companions wear out their flash saving contacts" in [ideas.md](ideas.md).
