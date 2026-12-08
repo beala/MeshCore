@@ -2873,6 +2873,42 @@ bool MyMesh::setCryptoPolicy(const uint8_t* secret, uint8_t policy, char* reply)
   return true;
 }
 
+// get crypto.bench: in its own function, so its ~600 B of buffers are on the stack only while it runs,
+// not in handleCommand's frame under every command (a settings save under that frame reached 216 B free)
+static void __attribute__((noinline)) cryptoBench(char* reply) {
+  uint8_t secret[PUB_KEY_SIZE], ctx[3] = { PAYLOAD_TYPE_TXT_MSG, 0x11, 0x22 };
+  uint8_t p[170], env[MAX_PACKET_PAYLOAD], out[MAX_PACKET_PAYLOAD], key[32];
+  for (int i = 0; i < PUB_KEY_SIZE; i++) secret[i] = (uint8_t)i;
+  for (int i = 0; i < (int)sizeof(p); i++) p[i] = (uint8_t)(i * 7);
+  const int N = 8;
+  auto timeOpen = [&](int env_len) -> uint32_t {
+    uint32_t t0 = micros();
+    for (int k = 0; k < N; k++) mesh::CryptoV2::open(secret, out, env, env_len, ctx, sizeof(ctx));
+    return (micros() - t0) / N;
+  };
+  uint32_t ok[3];
+  const int lens[3] = { 20, 80, 160 };
+  for (int j = 0; j < 3; j++) {
+    ok[j] = timeOpen(mesh::CryptoV2::seal(secret, env, p, lens[j], ctx, sizeof(ctx)));
+  }
+  int n = mesh::CryptoV2::seal(secret, env, p, 160, ctx, sizeof(ctx));
+  env[0] ^= 1;  uint32_t bad0 = timeOpen(n);  env[0] ^= 1;     // tag wrong in its first byte
+  env[15] ^= 1; uint32_t bad15 = timeOpen(n); env[15] ^= 1;    // ... or only in its last byte
+  n = mesh::CryptoV2::seal(secret, env, p, 162, ctx, sizeof(ctx));   // padded: a bad tag costs 2 attempts
+  env[3] ^= 1;  uint32_t pad = timeOpen(n);
+  uint32_t t0 = micros();
+  for (int k = 0; k < N; k++) mesh::CryptoV2::deriveKey(secret, key);
+  uint32_t kdf = (micros() - t0) / N;
+  n = mesh::Utils::encryptThenMAC(secret, env, p, 160);
+  env[0] ^= 1;
+  t0 = micros();
+  for (int k = 0; k < N; k++) mesh::Utils::MACThenDecrypt(secret, out, env, n);
+  uint32_t v1bad = (micros() - t0) / N;
+  snprintf(reply, 160, "> aes=%s us: ok20/80/160 %u/%u/%u bad@0 %u bad@15 %u padretry %u kdf %u v1bad %u",
+          mesh::AesSiv::usingHardwareAes() ? "hw" : "sw", (unsigned)ok[0], (unsigned)ok[1], (unsigned)ok[2],
+          (unsigned)bad0, (unsigned)bad15, (unsigned)pad, (unsigned)kdf, (unsigned)v1bad);
+}
+
 bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char* reply) {
   while (*command == ' ') command++; // skip leading spaces
 
@@ -3040,37 +3076,7 @@ bool MyMesh::handleCommand(const char* command, uint32_t sender_timestamp, char*
   }
   // timings of v2 decryption with a fixed test key (nothing secret), in microseconds per call
   if (strcmp(command, "get crypto.bench") == 0) {
-    uint8_t secret[PUB_KEY_SIZE], ctx[3] = { PAYLOAD_TYPE_TXT_MSG, 0x11, 0x22 };
-    uint8_t p[170], env[MAX_PACKET_PAYLOAD], out[MAX_PACKET_PAYLOAD], key[32];
-    for (int i = 0; i < PUB_KEY_SIZE; i++) secret[i] = (uint8_t)i;
-    for (int i = 0; i < (int)sizeof(p); i++) p[i] = (uint8_t)(i * 7);
-    const int N = 8;
-    auto timeOpen = [&](int env_len) -> uint32_t {
-      uint32_t t0 = micros();
-      for (int k = 0; k < N; k++) mesh::CryptoV2::open(secret, out, env, env_len, ctx, sizeof(ctx));
-      return (micros() - t0) / N;
-    };
-    uint32_t ok[3];
-    const int lens[3] = { 20, 80, 160 };
-    for (int j = 0; j < 3; j++) {
-      ok[j] = timeOpen(mesh::CryptoV2::seal(secret, env, p, lens[j], ctx, sizeof(ctx)));
-    }
-    int n = mesh::CryptoV2::seal(secret, env, p, 160, ctx, sizeof(ctx));
-    env[0] ^= 1;  uint32_t bad0 = timeOpen(n);  env[0] ^= 1;     // tag wrong in its first byte
-    env[15] ^= 1; uint32_t bad15 = timeOpen(n); env[15] ^= 1;    // ... or only in its last byte
-    n = mesh::CryptoV2::seal(secret, env, p, 162, ctx, sizeof(ctx));   // padded: a bad tag costs 2 attempts
-    env[3] ^= 1;  uint32_t pad = timeOpen(n);
-    uint32_t t0 = micros();
-    for (int k = 0; k < N; k++) mesh::CryptoV2::deriveKey(secret, key);
-    uint32_t kdf = (micros() - t0) / N;
-    n = mesh::Utils::encryptThenMAC(secret, env, p, 160);
-    env[0] ^= 1;
-    t0 = micros();
-    for (int k = 0; k < N; k++) mesh::Utils::MACThenDecrypt(secret, out, env, n);
-    uint32_t v1bad = (micros() - t0) / N;
-    sprintf(reply, "> aes=%s us: ok20/80/160 %u/%u/%u bad@0 %u bad@15 %u padretry %u kdf %u v1bad %u",
-            mesh::AesSiv::usingHardwareAes() ? "hw" : "sw", (unsigned)ok[0], (unsigned)ok[1], (unsigned)ok[2],
-            (unsigned)bad0, (unsigned)bad15, (unsigned)pad, (unsigned)kdf, (unsigned)v1bad);
+    cryptoBench(reply);
     return true;
   }
   if (strcmp(command, "get crypto") == 0) {

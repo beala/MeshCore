@@ -359,16 +359,6 @@ These compound, so they are best fixed together.
 - **Cost:** the repeater sleeps away from home whenever the car sits still with that network on.
 - **Confirm:** `geo home set` beside a phone hotspot, then `geo scan` elsewhere with the hotspot on.
 
-### 39. Settings saves from the command line leave about 130 bytes of main-loop stack (X1 companion)
-
-- **Where:** not traced. Seen on the X1 USB companion, 4 Dec: `uptime` reported 1352 B of stack free after
-  boot and after receiving, 1104 after `get meter`, and 128 after `meter on` (a command that saves prefs).
-  The build had about 136 B of test code in the command handler, so the real margin is nearer 260 B.
-- **Cost:** a deeper path through the same save (a longer command, a build with a few more locals) overruns
-  the loop stack. The build reboots on a stack overwrite, so it would show as "The run before crashed".
-- **Confirm:** `uptime` after `meter on` on a release build; find the deep frames with the stack-usage
-  output (`-fstack-usage`) for the prefs save and the JSON writer.
-
 ### 40. `get crypto` can write past its reply buffer
 
 - **Where:** `get crypto` in `MyMesh::handleCommand` (`examples/companion_radio/MyMesh.cpp`, about line
