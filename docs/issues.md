@@ -378,6 +378,23 @@ These compound, so they are best fixed together.
   no longer fits. The other `get crypto` and `set crypto` replies print a 32-byte name into the same
   buffers and fit.
 
+### 41. Two different `NodePrefs` (and `RepeatPrefs`) in one companion image
+
+- **Where:** `src/helpers/CommonCLI.h` (repeater layout) and `src/helpers/CompanionNodePrefs.h` (companion
+  layout) both define `struct NodePrefs` with `RadioPrefs` and `RepeatPrefs` inside. A companion image also
+  builds `CommonCLI.cpp` and `CommonRadioPrefs.cpp`. *fork*, **seen** in the linker map, not run.
+- **What:** member functions with the same name in both (`isDirty`, `clearDirty`, the `RadioPrefs` getters and
+  setters, which read `_parent->...` at offsets of their own layout) get one copy in the image; the linker
+  keeps whichever it meets first. In the AB Labs 2.4 GHz companion (`-Ofast`) it kept `MyMesh.cpp`'s
+  (companion layout) and dropped the same-sized copies from `CommonCLI.cpp`, `CommonRadioPrefs.cpp` and
+  `UITask.cpp`; under `-Os` only the companion's copies are emitted. An LTO build reports it as
+  `-Wodr` / `-Wlto-type-mismatch`.
+- **Cost:** none today. It would bite if code built against `CommonCLI.h`'s layout ran on a companion's
+  `NodePrefs`: fields read at wrong offsets. In the XIAO Bluetooth companion's `-Os` map no `CommonCLI::`
+  function is left and all four `NodePrefs` vtables come from `MyMesh.cpp`, so nothing of the other layout
+  runs there. A change that makes companion code call into `CommonCLI.cpp` would wake it.
+- **Fix idea:** give the companion's its own name (or a namespace), so the two never share a symbol.
+
 ## More costs of the contacts save
 
 Additions to "Companions wear out their flash saving contacts" in [ideas.md](ideas.md).
