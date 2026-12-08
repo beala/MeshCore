@@ -270,6 +270,13 @@ InternalFS on QSPI companions, then littlefs 2 with the switch.
 | RAM stage, in the middle of the contact chunks | — | same | 125 (the chunks written before the cut) |
 | no stage anywhere (forced) | formatted | same, from the vault | 0 |
 
+- **Hardware, upstream MeshCore to fluxcore (7 Dec, upstream dev a362a18f, XIAO USB companion):** blank
+  flash, upstream set up (name, 908 MHz, `#uptest` channel, 150 contacts added over the companion
+  protocol, rebooted), then fluxcore 1857650d flashed over it (`tools/fsswitch_bench/uptest.sh`). [HW]
+  - ExtraFS build (as RAK4631): "switched (2 files); ExtraFS switched (2 files, 150 contacts)";
+  - QSPI build (as stock XIAO): "switched (2 files); contacts on the QSPI chip";
+  - both: same key, name, radio, channel, 150 contacts (+ fluxcore's own "Radio console"), and the same
+    again after a second boot. Going back to upstream would wipe everything: it has no vault.
 - **Hardware, repeater (name, radio, tx, guest password, region, an admin):** no cut, a cut while
   copying, a cut before erasing the old place, a cut with only its page 0 erased: every setting the same
   each time. [HW]
