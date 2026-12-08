@@ -917,7 +917,26 @@ void DataStore::migrateToSecondaryFS() {
     _fs->remove("/adv_blobs");
     }
   }
-  if (!_fsExtra->exists("/contacts3")) {
+  // contacts: on nRF52 ExtraFS holds them as chunk files (/contacts3_NN), so "no /contacts3 there" alone
+  // would copy an old InternalFS list over them. If ExtraFS has contacts, InternalFS's are an old copy
+  // (this migration never removed it when ExtraFS already had some): removed, with any chunk files
+  // the littlefs 2 switch once wrote there.
+  bool extra_has_contacts = _fsExtra->exists("/contacts3");
+#if defined(NRF52_PLATFORM)
+  {
+    char name[20];
+    contactchunks::chunkName(name, sizeof(name), 0);
+    if (_fsExtra->exists(name)) extra_has_contacts = true;
+    if (_fs != _fsExtra) {
+      for (int k = 0; k < MAX_CHUNKS; k++) {
+        contactchunks::chunkName(name, sizeof(name), k);
+        if (_fs->exists(name)) _fs->remove(name);
+      }
+    }
+  }
+#endif
+  if (extra_has_contacts && _fs != _fsExtra && _fs->exists("/contacts3")) _fs->remove("/contacts3");
+  if (!extra_has_contacts) {
     if (_fs->exists("/contacts3")) {
       File oldFile = openRead(_fs, "/contacts3");
       File newFile = openWrite(_fsExtra, "/contacts3");

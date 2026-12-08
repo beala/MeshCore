@@ -410,21 +410,12 @@ These compound, so they are best fixed together.
   - the new filesystem's log (which keeps deleted names too) has no other name: the lost file's open
     failed, so nothing was created;
   - the internal stage was overwritten by ExtraFS's stage; it had been under 18 KB.
-- **So the lost file** was `/contacts3` in InternalFS, or one file of ~6-16 KB. Neither is confirmed: a stale
+- **So the lost file** was `/contacts3` in InternalFS (a stale copy: fixed since, the switch drops it when
+  ExtraFS has contacts), or one file of ~6-16 KB. Neither is confirmed: a stale
   internal `/contacts3` reproduced on the probe XIAO fails differently (chunk files are created and
   `get fs` counts contacts), and a plain big file's open succeeds unless it sits in a folder (below).
 - **Cost:** that file. Not the key or the settings (the vault restores those).
 - **Confirm:** `get fs` now names a failed file, its size and why: the next board like this says.
-
-### 44. A stale `/contacts3` in InternalFS makes the switch fail and fill InternalFS
-
-- **Where:** `fsswitch::writeBackCb` / `ContactsOut`. *fork*, **reproduced** 7 Dec on the probe XIAO.
-- **What:** `migrateToSecondaryFS` copies InternalFS's `/contacts3` to ExtraFS only when ExtraFS has none,
-  so a radio whose contacts moved to ExtraFS can keep an old copy in InternalFS. The switch writes it back
-  as chunk files into the 28 KB InternalFS: with 150 stale contacts, "1 failed: /contacts3 11761 B short
-  write, 100 contacts", and five partial chunk files left filling InternalFS (60 stale contacts fit).
-- **Fix idea:** when the board keeps contacts on ExtraFS and ExtraFS has contacts, drop InternalFS's
-  `/contacts3` in the switch (it's the leftover); else write it back as now.
 
 ### 45. The switch can't write back a file inside a folder (other than Bluetooth bonds)
 

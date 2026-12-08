@@ -32,6 +32,26 @@ const uint32_t EXTRA_ADDR = 0xD4000, EXTRA_SIZE = 0x19000;
 const uint8_t MARK_FS = 2;   // the stage's marker entry: fs 2, "/switch", one byte = the filesystem
 const char* const MARK_PATH = "/switch";
 const char* const CONTACTS = "/contacts3";
+#if defined(EXTRAFS) || defined(QSPIFLASH)
+const bool CONTACTS_ELSEWHERE = true;    // the companion keeps contacts on ExtraFS or the QSPI chip
+#else
+const bool CONTACTS_ELSEWHERE = false;
+#endif
+
+// Whether ExtraFS, still littlefs 1, holds a contacts list: then InternalFS's /contacts3 is an old copy
+// (DataStore::migrateToSecondaryFS moves it only when ExtraFS has none, and leaves it). Can't tell for
+// the QSPI chip or an ExtraFS already switched: false, and the copy goes back as a plain file for
+// DataStore to sort out.
+bool extraHasContacts() {
+#if defined(QSPIFLASH)
+  return false;
+#else
+  Lfs1Reader ex((const uint8_t*) EXTRA_ADDR, V1_BLOCK, EXTRA_SIZE / V1_BLOCK);
+  if (!ex.mount()) return false;
+  Lfs1Reader::Info info;
+  return ex.stat(CONTACTS, &info) == 0 && info.size >= CONTACT_RECORD_SIZE;
+#endif
+}
 
 enum State : uint8_t { NONE = 0, COPIED, STAGED, REDONE, FAILED, NO_ROOM };
 
@@ -40,6 +60,7 @@ struct Result {
   uint16_t files = 0, failed = 0;
   uint16_t contacts = 0, dropped = 0;
   uint8_t in_ram = 0;   // staged in RAM, not flash
+  uint16_t stale = 0;    // InternalFS contacts left out: an old copy of what ExtraFS holds
   char fail_path[24] = "";   // the first file that couldn't be written, for get fs
   uint32_t fail_len = 0;
   bool fail_open = false;    // its open failed (else the write came up short)
@@ -248,6 +269,23 @@ struct ContactsOut {
   uint32_t len;
   int written = 0;
   bool ok = true;
+  // InternalFS on a board that keeps contacts on another filesystem: one plain /contacts3, as littlefs 1
+  // had it, which DataStore::migrateToSecondaryFS moves there at boot if that one has none (chunk files
+  // here would never be read)
+  void runPlain() {
+    File f = fs->open(CONTACTS, FILE_O_WRITE);
+    if (!f) { ok = false; return; }
+    f.seek(0);
+    uint8_t recs[5 * CONTACT_RECORD_SIZE];
+    uint32_t off = 0;
+    int got;
+    while (ok && (got = records(off, recs, 5)) > 0) {
+      ok = f.write(recs, (size_t) got * CONTACT_RECORD_SIZE) == (size_t) got * CONTACT_RECORD_SIZE;
+      if (ok) written += got;
+    }
+    f.close();
+    if (!ok) fs->remove(CONTACTS);   // a part copy would be taken for the whole list
+  }
 
   // the next 'count' records from 'off'; returns how many it got
   int records(uint32_t& off, uint8_t* recs, int count) {
@@ -331,7 +369,7 @@ bool writeBackCb(void* ctx, uint8_t fs, const char* path, const uint8_t* data, u
     co.fs = wb->fs;
     co.data = data;
     co.len = len;
-    co.run();
+    if (wb->fs_index == 0 && CONTACTS_ELSEWHERE) co.runPlain(); else co.run();
     wb->res->contacts = (uint16_t) co.written;
     if (co.ok) wb->res->files++; else noteFailed(*wb->res, path, len, false);
     return true;
@@ -362,9 +400,10 @@ bool formatAndMount(CustomLFS2& fs) {
 
 void writeBack(CustomLFS2& fs, KeyVault& stage, uint8_t fs_index, bool again) {
   Result& r = result[fs_index];
-  uint16_t dropped = r.dropped;
+  uint16_t dropped = r.dropped, stale = r.stale;
   r = Result();
   r.dropped = dropped;
+  r.stale = stale;
   if (!formatAndMount(fs)) { r.state = FAILED; return; }
   WriteBack wb = { &fs, fs_index, &r };
   stage.forEach(writeBackCb, &wb);
@@ -528,6 +567,10 @@ void switchInPlace(CustomLFS2& fs, uint8_t fs_index, uint32_t addr, uint32_t siz
     small += entryLen(items[i].path, items[i].size);
   }
   uint32_t need = small + KeyVault::HEADER_SIZE;
+  if (contacts >= 0 && fs_index == 0 && CONTACTS_ELSEWHERE && extraHasContacts()) {
+    result[fs_index].stale = (uint16_t) (items[contacts].size / CONTACT_RECORD_SIZE);   // left out
+    contacts = -1;
+  }
   if (contacts >= 0) {
     of.contacts_limit = 0xFFFF;
     need += entryLen(CONTACTS, of.contactsPacked());
@@ -665,6 +708,10 @@ void report(char* reply, size_t max) {
       if (r.contacts && o < (int) max) { w = snprintf(reply + o, max - o, ", %u contacts", r.contacts); if (w > 0) o += w; }
       if (r.dropped && o < (int) max) { w = snprintf(reply + o, max - o, ", %u left behind", r.dropped); if (w > 0) o += w; }
       if (r.in_ram && o < (int) max) { w = snprintf(reply + o, max - o, ", staged in RAM"); if (w > 0) o += w; }
+      if (r.stale && o < (int) max) {
+        w = snprintf(reply + o, max - o, ", old copy of %u contacts dropped", r.stale);
+        if (w > 0) o += w;
+      }
       if (o < (int) max) { w = snprintf(reply + o, max - o, ")"); if (w > 0) o += w; }
     }
   }
