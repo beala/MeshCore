@@ -40,7 +40,17 @@ struct Result {
   uint16_t files = 0, failed = 0;
   uint16_t contacts = 0, dropped = 0;
   uint8_t in_ram = 0;   // staged in RAM, not flash
+  char fail_path[24] = "";   // the first file that couldn't be written, for get fs
+  uint32_t fail_len = 0;
+  bool fail_open = false;    // its open failed (else the write came up short)
 } result[2];   // 0 InternalFS, 1 ExtraFS
+
+void noteFailed(Result& r, const char* path, uint32_t len, bool open_failed) {
+  if (r.failed++) return;
+  snprintf(r.fail_path, sizeof(r.fail_path), "%s", path);
+  r.fail_len = len;
+  r.fail_open = open_failed;
+}
 
 // ---- flash ----
 
@@ -221,13 +231,14 @@ uint32_t entryLen(const char* path, uint32_t data_len) { return (4 + (uint32_t) 
 
 // ---- writing back ----
 
-bool writeFile(Adafruit_LittleFS& fs, const char* path, const uint8_t* data, uint32_t len) {
+// 0 written, 1 the open failed, 2 the write came up short
+int writeFile(Adafruit_LittleFS& fs, const char* path, const uint8_t* data, uint32_t len) {
   File f = fs.open(path, FILE_O_WRITE);
-  if (!f) return false;
+  if (!f) return 1;
   f.seek(0);
   bool ok = f.write(data, len) == len;
   f.close();
-  return ok;
+  return ok ? 0 : 2;
 }
 
 // Contacts from packed records (staged) as chunk files.
@@ -322,10 +333,11 @@ bool writeBackCb(void* ctx, uint8_t fs, const char* path, const uint8_t* data, u
     co.len = len;
     co.run();
     wb->res->contacts = (uint16_t) co.written;
-    if (co.ok) wb->res->files++; else wb->res->failed++;
+    if (co.ok) wb->res->files++; else noteFailed(*wb->res, path, len, false);
     return true;
   }
-  if (writeFile(*wb->fs, path, data, len)) wb->res->files++; else wb->res->failed++;
+  int w = writeFile(*wb->fs, path, data, len);
+  if (w == 0) wb->res->files++; else noteFailed(*wb->res, path, len, w == 1);
   return true;
 }
 
@@ -601,7 +613,7 @@ void switchMoved(CustomLFS2& fs) {
   uint8_t buf[256];
   for (int i = 0; i < n; i++) {
     File f = fs.open(items[i].path, FILE_O_WRITE);
-    bool ok = (bool) f;
+    bool opened = (bool) f, ok = opened;
     if (ok) f.seek(0);
     uint32_t pos = 0;
     while (ok && pos < items[i].size) {
@@ -610,7 +622,7 @@ void switchMoved(CustomLFS2& fs) {
       pos += got > 0 ? (uint32_t) got : 0;
     }
     if (f) f.close();
-    if (ok) r.files++; else { r.failed++; fs.remove(items[i].path); }
+    if (ok) r.files++; else { noteFailed(r, items[i].path, items[i].size, !opened); fs.remove(items[i].path); }
   }
   delete[] items;
   if (r.failed) { r.state = FAILED; return; }   // the old one stays: the next boot tries again
@@ -643,8 +655,13 @@ void report(char* reply, size_t max) {
                      i == 0 ? (unsigned long) internalfs_location[0] : (unsigned long) EXTRA_ADDR, names[r.state]);
     if (w > 0) o += w;
     if (r.state != NONE && o < (int) max) {
-      w = snprintf(reply + o, max - o, " (%u files%s", r.files, r.failed ? ", some failed" : "");
+      w = snprintf(reply + o, max - o, " (%u files", r.files);
       if (w > 0) o += w;
+      if (r.failed && o < (int) max) {
+        w = snprintf(reply + o, max - o, ", %u failed: %s %lu B %s", r.failed, r.fail_path, (unsigned long) r.fail_len,
+                     r.fail_open ? "not opened" : "short write");
+        if (w > 0) o += w;
+      }
       if (r.contacts && o < (int) max) { w = snprintf(reply + o, max - o, ", %u contacts", r.contacts); if (w > 0) o += w; }
       if (r.dropped && o < (int) max) { w = snprintf(reply + o, max - o, ", %u left behind", r.dropped); if (w > 0) o += w; }
       if (r.in_ram && o < (int) max) { w = snprintf(reply + o, max - o, ", staged in RAM"); if (w > 0) o += w; }
