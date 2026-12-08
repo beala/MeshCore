@@ -46,6 +46,14 @@ static uint8_t xfer_test_acks = 0;
 static_assert((int)clonelink::M_GFSK == (int)mesh::Radio::LINK_GFSK && (int)clonelink::M_FLRC == (int)mesh::Radio::LINK_FLRC,
               "link mode numbers");
 
+#if defined(USE_LR2021)
+  #define CLONE_RESTART_NOTE " It restarts in a moment to reset its radio."
+  #define CLONE_STOP_TAIL    "; it restarts in a moment to reset its radio, then it's back on the mesh."
+#else
+  #define CLONE_RESTART_NOTE ""
+  #define CLONE_STOP_TAIL    " and back on the mesh."
+#endif
+
 static const char* modeName(uint8_t m) { return m == clonelink::M_FLRC ? "FLRC" : "GFSK"; }
 
 struct CloneIo : clonelink::Io {
@@ -200,7 +208,7 @@ bool MyMesh::handleCloneTransferCommand(const char* command, char* reply) {
     if (!_xfer_on) { strcpy(reply, "No copy running."); return true; }
     cs->xfer.abort(millis());
     cloneFinish();
-    strcpy(reply, "Stopped. This radio is unchanged and back on the mesh.");
+    strcpy(reply, "Stopped. This radio is unchanged" CLONE_STOP_TAIL);
     return true;
   }
   if (!recv && !send) return false;
@@ -361,10 +369,17 @@ void MyMesh::cloneFinish() {
     }
     consoleNote("The copy arrived, but couldn't be saved. This radio may be partly changed: check it, or copy again.");
   } else {
-    snprintf(msg, sizeof(msg), "Copy failed: %s.%s", clonelink::failText(cs->xfer.fail()),
-             _xfer_sender ? "" : " This radio is unchanged.");
+    snprintf(msg, sizeof(msg), "Copy failed: %s.%s%s", clonelink::failText(cs->xfer.fail()),
+             _xfer_sender ? "" : " This radio is unchanged.", CLONE_RESTART_NOTE);
     if (!_xfer_sender) xfer_files.removeTemps();
     consoleNote(msg);
+#if defined(USE_LR2021)
+    // A copy that ends before the radios agree on FLRC leaves the LR2021 deaf to OOK (aircraft's 1090 MHz,
+    // meters): every packet fails with a length error until the chip is started from scratch, and no
+    // setting tried on 8 Dec puts it back (issue 47). A restart does, after the note and replies are out.
+    _reboot_pending = true;
+    _reboot_at = futureMillis(REBOOT_DELAY_MS);
+#endif
   }
   memset(xfer_identity, 0, sizeof(xfer_identity));
   xfer_identity_len = 0;

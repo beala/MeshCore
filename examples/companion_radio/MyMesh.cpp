@@ -436,8 +436,6 @@ static RTC_NOINIT_ATTR uint32_t reboot_ts[2];
 static uint32_t reboot_ts[2];
 #endif
 
-#define REBOOT_DELAY_MS   1500    // 'reboot': time for the reply and the app's confirmation to go out
-#define REBOOT_WAIT_MS    10000   // ...but no longer than this, even if something is still queued
 
 #define CONSOLE_CONFIRM_DELAY  300   // ms: give the app time to note the ACK code before it's confirmed
 

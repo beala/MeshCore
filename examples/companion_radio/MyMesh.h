@@ -99,6 +99,10 @@ struct AdvertPath {
   uint8_t path[MAX_PATH_SIZE];
 };
 
+// a restart after a command ('reboot', a stopped copy): time for the reply and the app's confirmation to go out
+#define REBOOT_DELAY_MS   1500
+#define REBOOT_WAIT_MS    10000   // ...but no longer than this, even if something is still queued
+
 class MyMesh : public BaseChatMesh, public DataStoreHost {
 public:
   bool blockStateOk() const { return _block.selfCheck() && _block_seen.selfCheck(); }   // for the fuzzers

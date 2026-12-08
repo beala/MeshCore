@@ -446,24 +446,27 @@ These compound, so they are best fixed together.
 - **Fix idea:** take InternalFS's lock around the backup's writes and flush (or a lock shared by every user
   of the page cache).
 
-### 47. After a clone copy is stopped, the LR2021's FSK and OOK listens hear nothing until a reboot
+### 47. After a clone copy that stops or fails, the LR2021's OOK listens hear nothing until a reboot (worked around: the board restarts)
 
-- **Where:** the copy link (`CustomLR2021::linkStart` / `fskStopInternal`, `CustomLR2021Wrapper::linkStop`).
-  *fork*, **seen** 7 Dec on receiver 4 and HQ (RAK3401 + NiceRF LR2021), on the build before the shared RAM
-  block too, so it isn't from that.
-- **What:** aircraft on, 90 s: 74-234 messages. `clone receive` then `clone stop`, then 90 s more: 0
-  messages (the older build: a few, probably ones that came in before the copy started), with listens
-  still running ("listening 6%"). `air off` / `air on`
-  doesn't bring it back; a reboot does. On HQ the next `clone receive` failed: "couldn't start the radio
-  link". Meshtastic (LoRa) still heard packets after the copy. Not the front-end calibration cache:
-  forgetting it when the link stops changed nothing. OOK has its own whitening and CRC settings
-  (datasheet 16.3), so the link's GFSK ones aren't it either.
-- **Not after a finished copy:** HQ, right after sending a whole copy (48.8 KB over FLRC), heard 44
-  aircraft messages in 90 s. So it follows a copy that was stopped or never connected.
-- **Cost:** after `clone stop`, or a copy that times out waiting, aircraft, airport weather, meters and
-  weather sensors are deaf until the radio restarts. In releases since clone copy (v1.18.0-flux.136 has it).
-- **Next:** log each SPI command's status around linkStart/linkStop and the first listen after it; compare
-  the chip's settings (`GetFskPacketParams`, gain, fallback mode, DIO IRQ config) before and after a copy.
+- **Where:** the copy link's GFSK set-up (`CustomLR2021::linkPacketParams`, run by `linkStart` / `linkRx`).
+  *fork*, **seen** 7-8 Dec on receiver 4 and HQ (RAK3401 + NiceRF LR2021).
+- **What:** after `clone receive` + `clone stop` (or a copy that fails before both radios agree on FLRC),
+  every 1090 MHz ADS-B packet fails with a chip *length error* (`get radio.ook.rx`), so aircraft decodes
+  nothing; meters (also OOK) are probably the same. The noise floor is unchanged. Only a restart cured it.
+- **Worked around (8 Dec):** on LR2021 boards a copy that stops or fails now restarts the board 1.5 s after
+  its reply and note (`cloneFinish`). Tested on receiver 4: a stopped copy and a sender that gave up both
+  restarted, then aircraft heard 43 and 715 messages on 1090 with no length errors. A finished copy's
+  receiver already restarts; a finished sender heard aircraft without one (HQ, 7 Dec). Cost: a few seconds
+  offline after a failed copy, and its "Copy failed" note is lost if the app doesn't sync it before then.
+- **Cause, not found:** bench bisection puts the trigger at the link's GFSK packet settings (variable
+  length, CRC-16, whitening). Packet-engine word 0xF3086C bit 0 is clear when it's broken, but writing it
+  doesn't help. Not cures on a real `clone stop`: SetOokPacketParams alone, FLRC packet settings before OOK,
+  a full FLRC set-up when the link stops, skipping GetGfskRxStats. `reinitRadio()` at link stop left mesh
+  receive dead. Bench commands: `~/workspace/fs2-evidence/issue47/t47_bench.patch` (-DT47_BENCH).
+- **Also seen:** `clone receive` failed once in 7 tries on a fresh boot with aircraft on ("couldn't start
+  the radio link"); the next six worked.
+- **Smaller, not fixed:** `LINK_GFSK` is 0, so `_link_mode` stays 1 after a copy that reached FLRC, and the
+  mesh's packet reads (`readData`, `rxPacketWaiting`) then take RadioLib's plain path until a restart.
 
 ### 48. Aircraft leaves the loop stack under 600 B free
 
