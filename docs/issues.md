@@ -395,6 +395,24 @@ These compound, so they are best fixed together.
   runs there. A change that makes companion code call into `CommonCLI.cpp` would wake it.
 - **Fix idea:** give the companion's its own name (or a namespace), so the two never share a symbol.
 
+### 42. The littlefs 2 switch lost one file on a board with a mixed history
+
+- **Where:** `fsswitch::writeBack` (`src/helpers/FsSwitch.cpp`), InternalFS switched in place. *fork*, **seen**
+  once, 7 Dec, on MLAT receiver 4 (RAK3401 + NiceRF, B1D7F12129B23E95): `get fs` said "switched (6 files,
+  some failed)". That build didn't say which file. Name, radio settings and the key (also in the vault) came
+  through; ExtraFS switched with 241 contacts. HQ, with the same history (MLAT node, companion, clock-test
+  repeater), switched with no failure.
+- **Likely cause (not confirmed):** no room. The new InternalFS is 7 blocks of 4 KB; files over 512 B take a
+  block each. A board that has run several firmwares keeps their files (repeater ACL and settings, clock
+  files, companion files), and one more big file than fits fails its open or write. The file is lost: the
+  switch carries on and marks the filesystem switched.
+- **Cost:** the lost file's contents. Not the key or the settings: the vault holds them and restores them at boot if
+  they go missing. So it is one of the others: channels, a Bluetooth bond, another role's leftover files.
+- **Confirm:** `get fs` now names the file, its size and why (open or short write): watch it on boards with
+  a history, and rebuild that board's file set in `tools/flashsim` (`fit_v2`).
+- **Fix idea:** write the files this firmware uses first and other roles' leftovers last, so the leftovers
+  are the ones that don't fit.
+
 ## More costs of the contacts save
 
 Additions to "Companions wear out their flash saving contacts" in [ideas.md](ideas.md).
