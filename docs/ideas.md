@@ -88,8 +88,8 @@ external flash).
 - **Optional I2C sensor drivers on the T1** (VL53L0X, BME680, BME280, BMP280 and the maths they pull in):
   about 40 KB. An upstream feature, so only if nobody attaches sensors.
 - **The T1's display fonts** (TFT_eSPI is 41 KB with them): maybe 10 to 20 KB.
-- **Two companion builds for a board** in the flasher, with and without the listening features.
-- Looked at and dropped: running code from an external QSPI chip (only the XIAO and X1 have one, and the
+- Looked at and dropped: two companion builds per board in the flasher, with and without the listening
+  features (not wanted); running code from an external QSPI chip (only the XIAO and X1 have one, and the
   bootloader can't write it); loading code into RAM (RAM is 78% used); removing the Ed25519 library's
   30 KB base-point table (its lookups are already constant-time, a replacement would be new constant-time
   crypto code, and the nRF52's CryptoCell can't sign for us because it wants the 32-byte seed and MeshCore
