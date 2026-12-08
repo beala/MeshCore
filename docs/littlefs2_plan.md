@@ -1,6 +1,7 @@
 # Plan: taking upstream PR #2964 (littlefs 2) into fluxcore
 
-Written 7 Dec 2026. Nothing here is built yet.
+Written 7 Dec 2026. Built the same day: see **Built** at the end for what was done, how it differs from
+the plan below, and what is still untested.
 
 **What it's based on.** Upstream [PR #2964](https://github.com/meshcore-dev/MeshCore/pull/2964) ("LFSv2 + Chunked Contacts", oltaco):
 - head 0642362, a draft, last changed 22 Aug, conflicts with `dev`;
@@ -172,6 +173,9 @@ Porting means bringing the PR's roughly 800 lines across by hand, not merging:
 1–4 yes, as recommended below. 5 no: nothing goes on #2964 for now. Asking oltaco whether the format is
 settled also waits, and gets its own yes before phase 2.
 
+Later on 7 Dec, the user: don't ask about the format, build the whole plan. So nobody upstream was
+asked.
+
 Done since:
 - Phase 1, fewer saves: the advert copy is saved only when it changed or is a week old, and an advert
   that only moves timestamps saves contacts within the hour (`docs/ideas.md`).
@@ -197,3 +201,134 @@ Done since:
 5. **Tell upstream?** The switch findings (`lfs_migrate` can't be retried, and the `malloc`) affect every upstream radio if #2964 merges as it is.
    - Recommendation: a short comment on #2964 with the simulator results.
    - I'll show you the text first.
+
+## Built (7 Dec)
+
+Phases 1 and 2 are both in, in this order of commits: the key vault (phase 1), the vault below
+InternalFS on QSPI companions, then littlefs 2 with the switch.
+
+**What it is.**
+- littlefs 2.11.3 and oltaco's CustomLFS2 (03e0a52) are vendored in `lib/Adafruit_LittleFS` and
+  `lib/InternalFileSytem` (nRF52 only, `libCompatMode: strict`), in place of the framework's littlefs 1:
+  no framework fork to pin. CustomLFS2's `Serial.print`s are behind `QSPI_LOG` (off).
+- Both internal-flash filesystems use 4 KB blocks written straight to flash, no page cache in between.
+- **Companions:** InternalFS stays at 0xED000 (7 blocks); ExtraFS at 0xD4000 (25 blocks). QSPI keeps
+  littlefs's own `lfs_migrate` (`-D LFS_MIGRATE=1`; its blocks were 4 KB already).
+- **Repeaters, room servers, sensors, KISS modem, secure chat:** InternalFS moves to 0xD4000 (25 blocks,
+  the ExtraFS place they never used), set at link time by `internalfs_location` in each `main.cpp`. A
+  full access list (32 × 136 B) doesn't fit in 7 blocks of 4 KB beside everything else.
+- **Bluetooth bonds** are flat files in the root (`/bp_<MAC>`, `/bc_<MAC>`), through `-Wl,--wrap` of
+  Bluefruit's 10 `bond_*` functions (`FlatBonds.cpp`): its folders would take 6 of InternalFS's 7 blocks.
+- **Contacts** are chunk files in the PR's format (`ContactChunks.h`: `/contacts3_NN`, 25 per chunk,
+  SHA-256; checked byte for byte against a hash made outside this code). A save rewrites only the chunks
+  that changed, each by temp file and rename. A legacy `/contacts3` is converted at load, from its end, a
+  chunk at a time. Duplicates are dropped at load (a cut between two chunk renames can leave one twice).
+- **Every whole-file save on nRF52 is temp file then rename** (littlefs 2 replaces the old file in one
+  commit): the key (`IdentityStore`), companion prefs and channels, repeater prefs (`CommonCLI`), the
+  access list, regions, admin stamps (`SafeSave.h`). `*.tmp` files are removed at mount.
+- **Advert copies:** 40 (from 100), and `/adv_blobs` isn't carried over in the switch.
+- **Clone** sends the contacts from RAM as one `/contacts3` stream (same over-the-air format); the
+  receiver removes its chunks and keeps the received file as `/contacts3`, converted at the next boot.
+  A contact changing mid-send makes the end-of-send hash disagree and the copy fails, leaving the
+  receiver as it was.
+- `get fs` (both CLIs) reports the switch.
+
+**The switch (`FsSwitch.cpp`), as built.** It differs from change 2 above:
+- **No state in the vault.** A littlefs 1 filesystem still in place means "not switched".
+- **Moved (non-companion):** the old files are read in place with `Lfs1Reader` (read-only littlefs 1,
+  host-tested against littlefs 1.7's own images and fuzzed), copied into the new filesystem, and only
+  then is the old place erased, page 0 first.
+- **In place (companion InternalFS and ExtraFS):**
+  - the small files, key first, go into the key vault (with the other filesystem's vault entries kept);
+  - everything goes into a one-copy stage (a `KeyVault` with a marker naming the filesystem). The stage is
+    the spare flash between the program and the vault when it's big enough (the XIAO has 116 KB).
+    Otherwise it's the companion's contact table, which is still empty at that point (about 66 KB on
+    the XIAO). As a last resort it's the heap, keeping 16 KB for littlefs;
+  - contacts are staged packed (empty name and path tails left out);
+  - then the format, and the write-back. A stage in flash naming the filesystem means "write back again".
+- If nothing could hold the files and the vault didn't take the key, the radio reboots and tries again (3
+  times, counted in kept RAM) before it formats.
+
+**Tests.**
+- Host: ContactChunks (format vs an outside hash, pack/unpack, corrupt chunks), KeyVault one-copy stage
+  with a cut at every erase and program, `forEach`, Lfs1Reader (plus a bound on folder-tail loops). All
+  native suites pass, ASAN included. New fuzzer `fuzz_lfs1` (corrupt littlefs 1 images with fixed CRCs);
+  all fuzzers ran clean.
+- **Hardware, probe XIAO, internal-flash companion with 230 contacts, a channel and a key, vault blank
+  (a radio coming from pre-vault firmware), power cut over SWD + `uhubctl`:** [HW]
+
+| Cut | Next boot | Key, name, radio, channel | Contacts |
+|---|---|---|---|
+| none | switched | same | 230 of 230 |
+| after staging, before InternalFS format | write-back again | same | 230 |
+| InternalFS done, before ExtraFS format | write-back again | same | 230 |
+| InternalFS write-back, 2 files in | write-back again | same | 230 |
+| ExtraFS formatted, before the contacts | write-back again | same | 230 |
+| in the middle of the contact chunks | write-back again | same | 230 |
+| in the middle of staging | starts again | same | 230 |
+| RAM stage (forced), none | switched | same | 230 |
+| RAM stage, in the middle of the contact chunks | — | same | 125 (the chunks written before the cut) |
+| no stage anywhere (forced) | formatted | same, from the vault | 0 |
+
+- **Hardware, upstream MeshCore to fluxcore (7 Dec, upstream dev a362a18f, XIAO USB companion):** blank
+  flash, upstream set up (name, 908 MHz, `#uptest` channel, 150 contacts added over the companion
+  protocol, rebooted), then fluxcore 1857650d flashed over it (`tools/fsswitch_bench/uptest.sh`). [HW]
+  - ExtraFS build (as RAK4631): "switched (2 files); ExtraFS switched (2 files, 150 contacts)";
+  - QSPI build (as stock XIAO): "switched (2 files); contacts on the QSPI chip";
+  - both: same key, name, radio, channel, 150 contacts (+ fluxcore's own "Radio console"), and the same
+    again after a second boot. Going back to upstream would wipe everything: it has no vault.
+- **Hardware, repeater (name, radio, tx, guest password, region, an admin):** no cut, a cut while
+  copying, a cut before erasing the old place, a cut with only its page 0 erased: every setting the same
+  each time. [HW]
+- A Bluetooth bond file in the old InternalFS came out as `/bp_<MAC>` with its bytes. [HW]
+- **Phone reconnect:** a phone paired with the old Bluetooth companion (Secure Connections, PIN) and
+  reconnected by itself after the switch, with no PIN asked: the bond came through `/bp_<MAC>`. [HW]
+- **QSPI (XIAO, contacts on the flash chip):** 260 contacts and 3 channels added on the old firmware,
+  then the new one: `lfs_migrate` on the chip and the InternalFS switch kept the key, name, radio, all
+  3 channels and all 260 contacts. Again on the final code (lfs_migrate in QSPI builds only): the same,
+  and two contacts deleted afterwards were gone after a reboot with the other 258 intact, none twice. [HW]
+- **Serial DFU from the littlefs 1 release** (`adafruit-nrfutil dfu serial`; the flasher sends the same
+  start command): the switch ran at the first boot; key, name, radio, channel and all 230 contacts
+  kept. [HW] A repeater the same way: its files copied to 0xD4000, every setting kept, and again after a
+  second update. [HW]
+- **Serial DFU doesn't write above the program**, even when the new image would fit a second bank: a
+  pattern from 0x88000 to 0xCFFFF survived a 367 KB update over a 367 KB program. [HW] (Bluetooth
+  over-the-air DFU wasn't tried; its second bank would sit above the program.)
+- **A contact deleted after the switch, cut after the first chunk's rename:** 229 of 229 kept, none
+  twice. [HW]
+- **Junk in the stage area** (random bytes in the spare flash before the switch, as an update could
+  leave there): switched, nothing lost. [HW]
+- **Reboot-and-retry** forced (`-D FSSWITCH_TEST_NO_SEED`, no stage): 3 tries, then on. [HW]
+- **Stack:** the main loop has 1264 B free after 230-contact saves, as on the littlefs 1 build (1256 B);
+  the switch's own boot dips to 912 B once. The first chunk save held 14 headers on the stack and
+  overflowed it; its buffers are static now. [HW]
+- **Going back to a littlefs 1 firmware wipes contacts and channels.** Back to the vault release
+  (f689dd02) from a switched QSPI XIAO: key, name and radio restored from the vault ("2 files restored
+  at boot"), channels and contacts gone. Updating again switched cleanly with the key kept. [HW] Back to
+  firmware older than the vault loses the key too.
+- Build: ESP32 (Heltec V3) and Pico W companions build; the STM32 companion overflowed before this work
+  (64 KB over, 440 B more now). Every build published on the flasher (24: T1, X1, WisMesh Tag,
+  T1000-E, RAK 3401 booster, AB Labs XIAO and WisBlock NiceRF; companions, repeaters, room servers)
+  builds on 939fb7d9. Other nRF52 envs weren't all built; the ones that were failed only where they
+  fail without this work.
+- Bench scripts: `tools/fsswitch_bench`.
+- The AB Labs 2.4 GHz companion leaves out the VL53L0X and BME680 drivers to fit (approved 7 Dec):
+  7.1 KB left on Bluetooth, 17.4 KB on USB.
+
+**Tests planned and not written.**
+- A host test of `DataStore`'s chunk save and load (a mock filesystem, cuts between renames); the
+  hardware cut tests above cover it for now.
+- A `tools/flashsim` run of the switch itself.
+
+The chunk reader has a fuzzer (`fuzz_chunks`: `check`, `fromRecord`, staged-record `unpack`/`pack`). A
+loaded name is now always ended inside its 32 bytes, as a damaged record could leave it unended (the
+littlefs 1 loader didn't end it either).
+
+**Still untested.**
+- Bluetooth (over-the-air) DFU and UF2 from a littlefs 1 release; serial DFU and SWD were used.
+- A RAK4631 companion: it stages in the contact table (its spare flash is one page), so a cut during
+  its write-back loses the contacts. Its program has about 4.4 KB left before the vault.
+- Wear on the T1 after the switch (`get flash.wear` over a day).
+- A clone between a littlefs 1 and a littlefs 2 radio.
+- The flasher site should warn that going back to a littlefs 1 firmware wipes contacts and channels
+  (and the key too on firmware older than the vault).

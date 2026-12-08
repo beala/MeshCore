@@ -44,6 +44,7 @@ int Lfs1Reader::fetch(Dir& dir, const uint32_t pair[2]) {
 int Lfs1Reader::next(Dir& dir, Entry& e) {
   while (dir.off + 12 > (dir.size & 0x7FFFFFFF) - 4) {
     if (!(dir.size & 0x80000000)) return ERR_NOENT;
+    if (++dir.hops > _bc) return ERR_CORRUPT;   // more tails than blocks: a loop
     uint32_t tail[2] = { dir.tail[0], dir.tail[1] };
     int err = fetch(dir, tail);
     if (err) return err;

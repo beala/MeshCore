@@ -1,0 +1,24 @@
+set timeout 40
+set addr [lindex $argv 0]
+spawn bluetoothctl
+expect "#|>"
+send "agent KeyboardDisplay\r"
+expect "Agent registered"
+send "default-agent\r"
+expect "successful"
+send "scan le\r"
+expect -re "Device $addr" {}
+sleep 3
+send "scan off\r"
+sleep 1
+send "pair $addr\r"
+expect {
+  -re "(?i)passkey" { send "123456\r"; exp_continue }
+  "Pairing successful" { puts "\nPAIRED" }
+  -re "Failed to pair.*" { puts "\nFAILED" }
+  timeout { puts "\nTIMEOUT" }
+}
+send "trust $addr\r"
+sleep 1
+send "quit\r"
+expect eof

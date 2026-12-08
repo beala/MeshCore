@@ -378,6 +378,60 @@ These compound, so they are best fixed together.
   no longer fits. The other `get crypto` and `set crypto` replies print a 32-byte name into the same
   buffers and fit.
 
+### 41. Two different `NodePrefs` (and `RepeatPrefs`) in one companion image
+
+- **Where:** `src/helpers/CommonCLI.h` (repeater layout) and `src/helpers/CompanionNodePrefs.h` (companion
+  layout) both define `struct NodePrefs` with `RadioPrefs` and `RepeatPrefs` inside. A companion image also
+  builds `CommonCLI.cpp` and `CommonRadioPrefs.cpp`. *fork*, **seen** in the linker map, not run.
+- **What:** member functions with the same name in both (`isDirty`, `clearDirty`, the `RadioPrefs` getters and
+  setters, which read `_parent->...` at offsets of their own layout) get one copy in the image; the linker
+  keeps whichever it meets first. In the AB Labs 2.4 GHz companion (`-Ofast`) it kept `MyMesh.cpp`'s
+  (companion layout) and dropped the same-sized copies from `CommonCLI.cpp`, `CommonRadioPrefs.cpp` and
+  `UITask.cpp`; under `-Os` only the companion's copies are emitted. An LTO build reports it as
+  `-Wodr` / `-Wlto-type-mismatch`.
+- **Cost:** none today. It would bite if code built against `CommonCLI.h`'s layout ran on a companion's
+  `NodePrefs`: fields read at wrong offsets. In the XIAO Bluetooth companion's `-Os` map no `CommonCLI::`
+  function is left and all four `NodePrefs` vtables come from `MyMesh.cpp`, so nothing of the other layout
+  runs there. A change that makes companion code call into `CommonCLI.cpp` would wake it.
+- **Fix idea:** give the companion's its own name (or a namespace), so the two never share a symbol.
+
+### 42. The littlefs 2 switch lost one file on a board with a mixed history
+
+- **Where:** `fsswitch::writeBack` (`src/helpers/FsSwitch.cpp`), InternalFS switched in place. *fork*, **seen**
+  once, 7 Dec, on MLAT receiver 4 (RAK3401 + NiceRF, B1D7F12129B23E95; MLAT node, companion, then clock-test
+  repeater): `get fs` said "switched (6 files, some failed)". The build didn't name the file (it does now).
+  HQ, with the same history, switched cleanly.
+- **What the flash still shows** (read over USB with a bench-only peek command, dumps in
+  `~/workspace/fs2-evidence/2026-12-07-receiver4`):
+  - written: `_main.id` 96 B, `com_prefs` 291, `prefs.json` (the repeater's JSON, ~1189 B: the repeater
+    and the companion both use that name), `s_contacts` 136, `mlat.cfg` 132, `clkcal` 16;
+  - the vault seed taken at the switch (its leftover bytes, offsets checked) held exactly those six. The
+    seed takes every staged file except `/contacts3` and files too big for it (over ~6 KB);
+  - the new filesystem's log (which keeps deleted names too) has no other name: the lost file's open
+    failed, so nothing was created;
+  - the internal stage was overwritten by ExtraFS's stage; it had been under 18 KB.
+- **So the lost file** was `/contacts3` in InternalFS (a stale copy: fixed since, the switch drops it when
+  ExtraFS has contacts), or one file of ~6-16 KB in a folder (also fixed since: the switch makes folders). Neither is confirmed: a stale
+  internal `/contacts3` reproduced on the probe XIAO fails differently (chunk files are created and
+  `get fs` counts contacts), and a plain big file's open succeeds unless it sits in a folder (below).
+- **Cost:** that file. Not the key or the settings (the vault restores those).
+- **Confirm:** `get fs` now names a failed file, its size and why: the next board like this says.
+
+### 43. Clone copy fails when the receiver's own contacts and the incoming ones don't both fit
+
+- **Where:** `MyMeshClone.cpp`: the receiver writes the incoming contacts to `/clone_contacts` beside its own
+  chunk files and only removes those at the commit. *fork*, **seen** 7 Dec on littlefs 2 (`flash-room`):
+  HQ (272 contacts, 45 KB) to receiver 4 (241 contacts), both RAK3401 + NiceRF, contacts in the 100 KB
+  ExtraFS: "Copy failed: the receiving radio couldn't store the copy", receiver unchanged. With receiver
+  4's contacts removed first, the same copy went through (45 KB in 4.7 s over FLRC, receiver restarted as
+  the backup).
+- **Cost:** copying onto a radio that already holds a few hundred contacts fails on boards whose contacts
+  are in internal flash (RAK4631, T1, NiceRF ...). Nothing is lost; the copy just can't be done.
+- **Fix idea:** the receiver writes the incoming contacts as the new chunk files under a second name set and
+  swaps at the commit, or drops its own contacts once the whole copy has arrived and checked out (the key
+  and settings are what a failed copy must not touch; contacts come back from adverts). The plan's other
+  route, receiving into RAM (`docs/littlefs2_plan.md` change 5), needs ~53 KB of heap.
+
 ## More costs of the contacts save
 
 Additions to "Companions wear out their flash saving contacts" in [ideas.md](ideas.md).

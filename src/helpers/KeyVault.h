@@ -34,7 +34,11 @@ public:
   static const uint32_t HEADER_SIZE = 16;
   static const int MAX_PATH = 40;
 
-  KeyVault(Flash& flash, uint32_t base, uint32_t copy_size) : _flash(flash), _base(base), _size(copy_size) {}
+  // copies: 2 (each save leaves the previous copy standing), or 1 for a one-off store that the caller
+  // checks before it relies on it (the switch to littlefs 2 stages files this way, FsSwitch.cpp): a cut
+  // during a save then leaves no copy at all.
+  KeyVault(Flash& flash, uint32_t base, uint32_t copy_size, int copies = 2)
+    : _flash(flash), _base(base), _size(copy_size), _copies(copies == 1 ? 1 : 2) {}
 
   // Saves the listed files that exist, in order, leaving out any that don't fit, unless the newest copy
   // already holds exactly that. Nothing is written when none of them exist (a vault is never replaced by
@@ -46,6 +50,11 @@ public:
 
   // A saved file's data, straight from flash. Returns its length, or -1 if it isn't saved.
   int find(uint8_t fs, const char* path, const uint8_t** data);
+
+  // Calls fn for each saved file, in order, with its data straight from flash; fn returns false to stop.
+  // Returns how many it was called for.
+  typedef bool (*EntryFn)(void* ctx, uint8_t fs, const char* path, const uint8_t* data, uint32_t len);
+  int forEach(EntryFn fn, void* ctx);
 
   // Forgets every copy (a factory reset). The next save starts again.
   void wipe();
@@ -59,6 +68,7 @@ private:
   struct Header { uint32_t magic, seq, len, crc; };
   Flash& _flash;
   uint32_t _base, _size;
+  int _copies;
 
   uint32_t copyAddr(int copy) const { return _base + (uint32_t)copy * _size; }
   bool readHeader(int copy, Header& h);

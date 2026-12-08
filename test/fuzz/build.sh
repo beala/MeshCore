@@ -10,6 +10,8 @@
 #   .pio/fuzz/fuzz_clone -max_len=2000 -max_total_time=60 .pio/fuzz/corpus_clone
 #   .pio/fuzz/fuzz_damaged -max_len=300 -max_total_time=60 .pio/fuzz/corpus_damaged
 #   .pio/fuzz/fuzz_geo -max_len=400 -max_total_time=60 .pio/fuzz/corpus_geo
+#   .pio/fuzz/fuzz_lfs1 -max_len=28672 -max_total_time=60 .pio/fuzz/corpus_lfs1 .pio/fuzz/seeds_lfs1
+#   .pio/fuzz/fuzz_chunks -max_len=5000 -max_total_time=60 .pio/fuzz/corpus_chunks .pio/fuzz/seeds_chunks
 #   .pio/fuzz/fuzz_block -dict=test/fuzz/cli.dict -max_len=600 -max_total_time=60 .pio/fuzz/corpus_block
 #   .pio/fuzz/fuzz_companion -dict=test/fuzz/cli.dict -max_len=2000 -max_total_time=60 .pio/fuzz/corpus_companion .pio/fuzz/seeds_companion
 set -e
@@ -87,6 +89,23 @@ echo "built .pio/fuzz/fuzz_damaged"
 clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
   -I src test/fuzz/fuzz_geo.cpp -o .pio/fuzz/fuzz_geo
 echo "built .pio/fuzz/fuzz_geo"
+
+# the littlefs 1 reader the switch to littlefs 2 reads old filesystems with; littlefs 1.7 (C) makes seeds
+# (its objects stay out of obj/, which other harnesses link whole)
+mkdir -p .pio/fuzz/obj_lfs1
+for c in test/test_lfs1reader/lfs1/lfs.c test/test_lfs1reader/lfs1/lfs_util.c; do
+  clang -g -O1 -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize=shift-base -w \
+    -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR -DLFS_NO_ASSERT -c $c -o .pio/fuzz/obj_lfs1/$(basename $c .c).o
+done
+clang++ $FLAGS test/fuzz/fuzz_lfs1.cpp .pio/fuzz/obj_lfs1/lfs.o .pio/fuzz/obj_lfs1/lfs_util.o -o .pio/fuzz/fuzz_lfs1
+echo "built .pio/fuzz/fuzz_lfs1"
+
+# the contact chunk reader and the staged-record packing (ContactChunks.cpp)
+clang++ $FLAGS test/fuzz/fuzz_chunks.cpp src/helpers/ContactChunks.cpp src/Identity.cpp src/Utils.cpp \
+  $CRYPTO/Crypto.cpp $CRYPTO/Hash.cpp $CRYPTO/SHA256.cpp $CRYPTO/SHA512.cpp $CRYPTO/Ed25519.cpp $CRYPTO/Curve25519.cpp \
+  $CRYPTO/BigNumberUtil.cpp $CRYPTO/AES128.cpp $CRYPTO/AESCommon.cpp $CRYPTO/BlockCipher.cpp .pio/fuzz/obj/*.o \
+  -o .pio/fuzz/fuzz_chunks
+echo "built .pio/fuzz/fuzz_chunks"
 
 # Blocking: the wildcard matcher, the rule store and its load check, the checks on received texts
 clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \

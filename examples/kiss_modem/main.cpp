@@ -8,6 +8,14 @@
 
 #if defined(NRF52_PLATFORM)
   #include <InternalFileSystem.h>
+  // InternalFS at 0xD4000, 100 KB (littlefs 2, 4 KB blocks); the old littlefs 1 at 0xED000 is brought
+  // over once at boot (src/helpers/FsSwitch.h). The companion keeps the library's 0xED000.
+  extern "C" const uint32_t internalfs_location[2] = { 0xD4000, 0x19000 };
+#endif
+
+
+#if defined(NRF52_PLATFORM)
+  #include <InternalFileSystem.h>
 #elif defined(RP2040_PLATFORM)
   #include <LittleFS.h>
 #elif defined(ESP32)

@@ -1,0 +1,19 @@
+{
+  "name": "InternalFileSytem",
+  "version": "0.11.0",
+  "description": "nRF52 internal flash filesystems on littlefs 2 with 4 KB blocks, and CustomLFS2 (docs/littlefs2_plan.md)",
+  "platforms": [
+    "nordicnrf52"
+  ],
+  "frameworks": [
+    "arduino"
+  ],
+  "dependencies": [
+    {
+      "name": "Adafruit LittleFS"
+    }
+  ],
+  "build": {
+    "libCompatMode": "strict"
+  }
+}

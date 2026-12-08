@@ -107,28 +107,31 @@ bool RTC_RX8130CE::setTime(struct tm *t) {
     return true;
 }
 
+// The chip holds 2000-2099, which is RTClib DateTime's range: its own conversion replaces the C library's
+// gmtime/mktime (and the time-zone code mktime brings, ~2.6 KB). Checked against gmtime for every hour
+// of 2000-2099: fields, day of the week and Unix time all agree.
 void RTC_RX8130CE::adjust(DateTime dt) {
-   struct tm *atv;
-   time_t utime;
+   struct tm atv = {};
+   atv.tm_year = dt.year() - 1900;
+   atv.tm_mon = dt.month() - 1;
+   atv.tm_mday = dt.day();
+   atv.tm_hour = dt.hour();
+   atv.tm_min = dt.minute();
+   atv.tm_sec = dt.second();
+   atv.tm_wday = dt.dayOfTheWeek();
 
-   utime = (time_t)dt.unixtime();
-   atv = gmtime(&utime);
-
-   this->setTime(atv);
+   this->setTime(&atv);
 }
 
 DateTime RTC_RX8130CE::now() {
    struct tm atv;
    this->getTime(&atv);
 
-   return DateTime((uint32_t)mktime(&atv));
+   return DateTime(atv.tm_year + 1900, atv.tm_mon + 1, atv.tm_mday, atv.tm_hour, atv.tm_min, atv.tm_sec);
 }
 
 uint32_t RTC_RX8130CE::unixtime() {
-   struct tm atv;
-   this->getTime(&atv);
-
-   return (uint32_t)mktime(&atv);
+   return this->now().unixtime();
 }
 
 bool RTC_RX8130CE::getTime(struct tm *t) {

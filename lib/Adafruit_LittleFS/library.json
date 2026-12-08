@@ -1,0 +1,14 @@
+{
+  "name": "Adafruit LittleFS",
+  "version": "0.11.0",
+  "description": "littlefs 2.11.3 with the Adafruit nRF52 wrapper; vendored for the switch to littlefs 2 (docs/littlefs2_plan.md)",
+  "platforms": [
+    "nordicnrf52"
+  ],
+  "frameworks": [
+    "arduino"
+  ],
+  "build": {
+    "libCompatMode": "strict"
+  }
+}

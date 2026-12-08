@@ -6,6 +6,14 @@
 
 #include "MyMesh.h"
 
+#if defined(NRF52_PLATFORM)
+  #include <InternalFileSystem.h>
+  // InternalFS at 0xD4000, 100 KB (littlefs 2, 4 KB blocks); the old littlefs 1 at 0xED000 is brought
+  // over once at boot (src/helpers/FsSwitch.h). The companion keeps the library's 0xED000.
+  extern "C" const uint32_t internalfs_location[2] = { 0xD4000, 0x19000 };
+#endif
+
+
 #ifdef ETHERNET_ENABLED
   #define ETHERNET_CLI_BANNER "fluxcore Room Server CLI"
   #include <helpers/nrf52/EthernetCLI.h>
@@ -52,7 +60,7 @@ void setup() {
 #if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
   InternalFS.begin();
 #if defined(NRF52_PLATFORM)
-  flashwear::attach(&InternalFS, 0xED000);
+  flashwear::attach(&InternalFS, internalfs_location[0]);
 #endif
 #if defined(NRF52_PLATFORM)
   {   // the key vault (helpers/KeyVaultStore.h): files lost to a format come back before the key is loaded

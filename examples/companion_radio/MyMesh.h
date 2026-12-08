@@ -184,7 +184,11 @@ protected:
   void onSendTimeout() override;
 
   // DataStoreHost methods
-  bool onContactLoaded(const ContactInfo& contact) override { return addContact(contact); }
+  bool onContactLoaded(const ContactInfo& contact) override {
+    // a save cut short can leave a contact in two chunks (DataStore::saveContactChunks): keep the first
+    if (lookupContactByPubKey(contact.id.pub_key, PUB_KEY_SIZE)) return true;
+    return addContact(contact);
+  }
   bool getContactForSave(uint32_t idx, ContactInfo& contact) override { return getContactByIdx(idx, contact); }
   bool onChannelLoaded(uint8_t channel_idx, const ChannelDetails& ch) override { return setChannel(channel_idx, ch); }
   bool getChannelForSave(uint8_t channel_idx, ChannelDetails& ch) override { return getChannel(channel_idx, ch); }
@@ -295,6 +299,9 @@ private:
   // helpers, short-cuts
   void saveChannels() { _store->saveChannels(this); }
   void saveContacts();
+  static bool contactSaveFilter(const ContactInfo& c);   // which contacts saveContacts() keeps
+  int32_t contactsStreamSize();   // the contacts as one /contacts3 file would hold them (clone sends this)
+  int contactsStreamRead(uint32_t off, uint8_t* buf, int len);
   void flushContacts();   // save now if anything is waiting (before a reboot or power-off)
 
   DataStore* _store;

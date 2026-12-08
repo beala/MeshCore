@@ -179,6 +179,18 @@ protected:
   void checkConnections();
 
 public:
+  // The contact table as plain bytes, lent out as scratch RAM before any contact is loaded (the switch
+  // to littlefs 2 stages contacts in it, FsSwitch.h); NULL once contacts are in. Give it back with
+  // returnContactTable(), which empties it again.
+  uint8_t* lendContactTable(size_t& len) {
+    len = num_contacts == MAX_ANON_CONTACTS ? sizeof(contacts) : 0;   // just the empty anon slots
+    return len ? (uint8_t*) (void*) contacts : NULL;
+  }
+  void returnContactTable() {
+    memset((void*) contacts, 0, sizeof(contacts));
+    resetContacts();
+  }
+
   mesh::Packet* createSelfAdvert(const char* name);
   mesh::Packet* createSelfAdvert(const char* name, double lat, double lon);
   int  sendMessage(const ContactInfo& recipient, uint32_t timestamp, uint8_t attempt, const char* text, uint32_t& expected_ack, uint32_t& est_timeout);
