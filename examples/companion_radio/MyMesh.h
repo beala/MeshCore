@@ -664,8 +664,12 @@ private:
     uint8_t heard_flags;           // as last heard: leak_now | backflow << 2 (for 'get meter.list')
   };
   static const int METER_SEEN = 40;   // 36 meters were in range at the bench
-  MeterSeen _meter_seen[METER_SEEN];
-  uint8_t _meter_seen_n = 0;
+  struct MeterState {     // in the shared block while meters is on (MyMeshListens.cpp)
+    MeterSeen seen[METER_SEEN];
+    uint8_t n;
+  };
+  MeterState* meterState() { return _shared.get<MeterState>(HOLD_METER); }
+  const MeterState* meterState() const { return _shared.get<MeterState>(HOLD_METER); }
   MeterSeen* meterSeen(uint8_t kind, uint32_t id);
   void applyMeters();
   void meterLoop();
@@ -690,8 +694,8 @@ private:
   // copy (which pauses them). The one on holds it (helpers/SharedBlock.h); claimed and released in each
   // feature's apply*(), which MyMeshListens.cpp runs. A feature whose state accessor gives NULL doesn't
   // hold it: its lists are empty.
-  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR };
-  SharedBlock<MaxSize<AirState, MetarState>::value> _shared;
+  enum : uint8_t { HOLD_AIR = 1, HOLD_METAR, HOLD_METER };
+  SharedBlock<MaxSize<AirState, MetarState, MeterState>::value> _shared;
 };
 
 extern MyMesh the_mesh;

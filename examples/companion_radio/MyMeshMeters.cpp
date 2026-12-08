@@ -51,15 +51,22 @@ void MyMesh::applyMeters() {
   if (!_prefs.meter.en) {
     if (_meter_listening) _radio->stopFskListen();
     _meter_active = _meter_listening = false;
+    _shared.release(HOLD_METER);
     return;
   }
   _meter_active = _radio->startFskListen(meterListen(meters::KIND_R900, meters::channelMHz(meters::KIND_R900, 0)), 1);   // probe
   _radio->stopFskListen();
   _meter_listening = false;
-  if (_meter_active && !was) {
+  if (!_meter_active) {
+    _shared.release(HOLD_METER);
+    return;
+  }
+  if (!was || !meterState()) {   // just turned on, or back from a clone copy (which took the block)
+    _shared.claim<MeterState>(HOLD_METER);   // no meters heard yet
+  }
+  if (!was) {
     _meter_frames = _meter_bad = _meter_shown = _meter_listen_ms = 0;
     memset(_meter_kind_ok, 0, sizeof(_meter_kind_ok));
-    _meter_seen_n = 0;
     _meter_turn = 0;
     _meter_timed_tries = 0;
     _meter_since = _meter_next = millis();
@@ -85,14 +92,19 @@ bool MyMesh::meterWanted(uint32_t id) const {
 }
 
 MyMesh::MeterSeen* MyMesh::meterSeen(uint8_t kind, uint32_t id) {
-  for (int i = 0; i < _meter_seen_n; i++) if (_meter_seen[i].id == id && _meter_seen[i].kind == kind) return &_meter_seen[i];
+  MeterState* ms = meterState();
+  MeterSeen* const seen_tab = ms ? ms->seen : NULL;
+  uint8_t no_seen = 0;
+  uint8_t& seen_n = ms ? ms->n : no_seen;
+  if (!ms) return NULL;
+  for (int i = 0; i < seen_n; i++) if (seen_tab[i].id == id && seen_tab[i].kind == kind) return &seen_tab[i];
   MeterSeen* e;
-  if (_meter_seen_n < METER_SEEN) {
-    e = &_meter_seen[_meter_seen_n++];
+  if (seen_n < METER_SEEN) {
+    e = &seen_tab[seen_n++];
   } else {   // full: the one heard longest ago that isn't wanted
     e = NULL;
-    for (int i = 0; i < _meter_seen_n; i++) {
-      MeterSeen* s = &_meter_seen[i];
+    for (int i = 0; i < seen_n; i++) {
+      MeterSeen* s = &seen_tab[i];
       if (meterWanted(s->id)) continue;
       if (!e || (int32_t)(s->heard_at - e->heard_at) < 0) e = s;
     }
@@ -291,9 +303,12 @@ static const uint32_t METER_TRACK_MAX_MS = 3UL * 3600 * 1000;   // not heard for
 
 // The next timed listen: the wanted meter due soonest. False if there's none to time.
 bool MyMesh::meterNextTimed(uint32_t now, int* which, uint32_t* start, uint32_t* end, uint32_t* periods) const {
+  const MeterState* ms = meterState();
+  const MeterSeen* const seen_tab = ms ? ms->seen : NULL;
+  const int seen_n = ms ? ms->n : 0;
   bool found = false;
-  for (int i = 0; i < _meter_seen_n; i++) {
-    const MeterSeen& m = _meter_seen[i];
+  for (int i = 0; i < seen_n; i++) {
+    const MeterSeen& m = seen_tab[i];
     if (!m.count || !meterWanted(m.id)) continue;
     uint32_t since = now - m.heard_at;
     if (since > METER_TRACK_MAX_MS) continue;
@@ -320,6 +335,9 @@ bool MyMesh::meterNextTimed(uint32_t now, int* which, uint32_t* start, uint32_t*
 
 // Kinds to search for: none once every chosen meter has been heard lately, else all
 uint8_t MyMesh::meterSearchKinds() const {
+  const MeterState* ms = meterState();
+  const MeterSeen* const seen_tab = ms ? ms->seen : NULL;
+  const int seen_n = ms ? ms->n : 0;
   if (meter_dbg.kind) return 1 << (meter_dbg.kind - 1);
   if (!_prefs.meter.ids[0] || meterAll()) return 0x07;
   uint32_t now = millis();
@@ -332,8 +350,8 @@ uint8_t MyMesh::meterSearchKinds() const {
     if (end == p) { p++; continue; }
     p = end;
     bool heard = false;
-    for (int i = 0; i < _meter_seen_n && !heard; i++) {
-      heard = _meter_seen[i].id == v && _meter_seen[i].count && now - _meter_seen[i].heard_at < METER_TRACK_MAX_MS;
+    for (int i = 0; i < seen_n && !heard; i++) {
+      heard = seen_tab[i].id == v && seen_tab[i].count && now - seen_tab[i].heard_at < METER_TRACK_MAX_MS;
     }
     if (!heard) return 0x07;
   }
@@ -345,6 +363,9 @@ void MyMesh::meterLoop() {
   meterBenchAuto();
 #endif
   if (!_meter_active) return;
+  MeterState* ms = meterState();
+  if (!ms) return;
+  MeterSeen* const seen_tab = ms->seen;
   uint32_t now = millis();
   uint8_t chips[32];
   float rssi = 0;
@@ -371,7 +392,7 @@ void MyMesh::meterLoop() {
   uint32_t t_start = 0, t_end = 0, periods = 0;
   bool timed = meterNextTimed(now, &which, &t_start, &t_end, &periods);
   if (timed && (int32_t)(t_start - now) <= 0) {
-    MeterSeen& m = _meter_seen[which];
+    MeterSeen& m = seen_tab[which];
     int ch;
     if (m.kind == meters::KIND_R900 && m.seq_pos != 0xFF) {   // where its hop sequence says it'll be
       ch = meters::r900HopChannel(m.seq_pos + (int) periods);
@@ -428,6 +449,10 @@ static bool meterOnOff(const char* s, bool* on) {
 
 bool MyMesh::handleMeterCommand(const char* command, char* reply) {
   bool on;
+  MeterState* ms = meterState();
+  MeterSeen* const seen_tab = ms ? ms->seen : NULL;
+  uint8_t no_seen = 0;
+  uint8_t& seen_n = ms ? ms->n : no_seen;
 #ifdef FISB_BENCH_TX
   if (meterBenchTx(command, reply)) return true;
 #endif
@@ -444,10 +469,10 @@ bool MyMesh::handleMeterCommand(const char* command, char* reply) {
     uint32_t up = millis() - _meter_since;
     uint32_t pm = up ? (uint32_t)((uint64_t) _meter_listen_ms * 1000 / up) : 0;
     uint32_t hits = 0;
-    for (int i = 0; i < _meter_seen_n; i++) hits += _meter_seen[i].hits;
+    for (int i = 0; i < seen_n; i++) hits += seen_tab[i].hits;
     sprintf(reply, "> %lu frames (%lu bad; R900 %lu, SCM %lu, SCM+ %lu), %d meters, %lu posts, timed %lu/%lu, listening %u.%u%%%s",
             (unsigned long) _meter_frames, (unsigned long) _meter_bad, (unsigned long) _meter_kind_ok[0],
-            (unsigned long) _meter_kind_ok[1], (unsigned long) _meter_kind_ok[2], _meter_seen_n,
+            (unsigned long) _meter_kind_ok[1], (unsigned long) _meter_kind_ok[2], seen_n,
             (unsigned long) _meter_shown, (unsigned long) hits, (unsigned long) _meter_timed_tries,
             (unsigned) (pm / 10), (unsigned) (pm % 10), meterSearchKinds() ? ", searching" : "");
     return true;
@@ -463,10 +488,10 @@ bool MyMesh::handleMeterCommand(const char* command, char* reply) {
     // (0-2),backflow (0-2),leak days (0-6),posted (0/1)
     int start = command[14] == ' ' ? atoi(&command[15]) : 0;
     if (start < 0) start = 0;
-    int k = sprintf(reply, "> %d %d", _meter_seen_n, start);
+    int k = sprintf(reply, "> %d %d", seen_n, start);
     uint32_t now = millis();
-    for (int i = start; i < _meter_seen_n; i++) {
-      const MeterSeen& m = _meter_seen[i];
+    for (int i = start; i < seen_n; i++) {
+      const MeterSeen& m = seen_tab[i];
       char item[96];
       int w = snprintf(item, sizeof(item), "%s%s,%s,%lu,%lu,%d,%lu,%u,%lu,%u,%u,%u,%d", i == start ? " " : ";",
                        meters::kindName(m.kind), meters::utilityName(m.utility), (unsigned long) m.id,
@@ -480,24 +505,24 @@ bool MyMesh::handleMeterCommand(const char* command, char* reply) {
     return true;
   }
   if (strcmp(command, "get meter.heard") == 0 || strncmp(command, "get meter.heard ", 16) == 0) {
-    if (_meter_seen_n == 0) {
+    if (seen_n == 0) {
       strcpy(reply, _meter_active ? "> no meters heard yet" : "> meters are off ('meter on')");
       return true;
     }
     // the strongest first: your own meters are the closest
     int from = command[15] ? atoi(&command[16]) : 0;
     uint8_t order[METER_SEEN];
-    for (int i = 0; i < _meter_seen_n; i++) order[i] = (uint8_t) i;
-    for (int i = 1; i < _meter_seen_n; i++) {
-      for (int j = i; j > 0 && _meter_seen[order[j]].rssi > _meter_seen[order[j - 1]].rssi; j--) {
+    for (int i = 0; i < seen_n; i++) order[i] = (uint8_t) i;
+    for (int i = 1; i < seen_n; i++) {
+      for (int j = i; j > 0 && seen_tab[order[j]].rssi > seen_tab[order[j - 1]].rssi; j--) {
         uint8_t t = order[j]; order[j] = order[j - 1]; order[j - 1] = t;
       }
     }
     uint32_t now = millis();
-    int k = sprintf(reply, "> %d:", _meter_seen_n);
+    int k = sprintf(reply, "> %d:", seen_n);
     int i = from < 0 ? 0 : from;
-    for (; i < _meter_seen_n; i++) {
-      const MeterSeen& m = _meter_seen[order[i]];
+    for (; i < seen_n; i++) {
+      const MeterSeen& m = seen_tab[order[i]];
       char total[16];
       withCommas(total, sizeof(total), m.total);
       char item[64];
@@ -507,7 +532,7 @@ bool MyMesh::handleMeterCommand(const char* command, char* reply) {
       memcpy(&reply[k], item, n + 1);
       k += n;
     }
-    if (i < _meter_seen_n) sprintf(&reply[k], " (more: 'get meter.heard %d')", i);
+    if (i < seen_n) sprintf(&reply[k], " (more: 'get meter.heard %d')", i);
     return true;
   }
   const char* arg = NULL;
@@ -546,7 +571,7 @@ bool MyMesh::handleMeterCommand(const char* command, char* reply) {
       }
     }
     StrHelper::strncpy(_prefs.meter.ids, v, sizeof(_prefs.meter.ids));
-    for (int i = 0; i < _meter_seen_n; i++) _meter_seen[i].posted_at = 0;   // each one's reading again
+    for (int i = 0; i < seen_n; i++) seen_tab[i].posted_at = 0;   // each one's reading again
     savePrefs();
     if (all) strcpy(reply, "OK - showing every meter heard (a post when first heard, then at most every 'meter.every' min)");
     else if (v[0]) sprintf(reply, "OK - showing %s", _prefs.meter.ids);

@@ -53,6 +53,10 @@ public:
     static_assert(sizeof(T) <= N, "tenant bigger than the shared block");
     return (who != NOBODY && _owner == who) ? reinterpret_cast<T*>(_buf) : NULL;
   }
+  template <class T> const T* get(uint8_t who) const {
+    static_assert(sizeof(T) <= N, "tenant bigger than the shared block");
+    return (who != NOBODY && _owner == who) ? reinterpret_cast<const T*>(_buf) : NULL;
+  }
 
   // Gives the block back if `who` holds it; otherwise nothing changes
   void release(uint8_t who) {
