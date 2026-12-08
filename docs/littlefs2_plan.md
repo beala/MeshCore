@@ -278,9 +278,15 @@ InternalFS on QSPI companions, then littlefs 2 with the switch.
   reconnected by itself after the switch, with no PIN asked: the bond came through `/bp_<MAC>`. [HW]
 - **QSPI (XIAO, contacts on the flash chip):** 260 contacts and 3 channels added on the old firmware,
   then the new one: `lfs_migrate` on the chip and the InternalFS switch kept the key, name, radio, all
-  3 channels and all 260 contacts. [HW]
-- **Serial DFU from the littlefs 1 release** (`adafruit-nrfutil dfu serial`, as the flasher updates):
-  the switch ran at the first boot; key, name, radio, channel and all 230 contacts kept. [HW]
+  3 channels and all 260 contacts. Again on the final code (lfs_migrate in QSPI builds only): the same,
+  and two contacts deleted afterwards were gone after a reboot with the other 258 intact, none twice. [HW]
+- **Serial DFU from the littlefs 1 release** (`adafruit-nrfutil dfu serial`; the flasher sends the same
+  start command): the switch ran at the first boot; key, name, radio, channel and all 230 contacts
+  kept. [HW] A repeater the same way: its files copied to 0xD4000, every setting kept, and again after a
+  second update. [HW]
+- **Serial DFU doesn't write above the program**, even when the new image would fit a second bank: a
+  pattern from 0x88000 to 0xCFFFF survived a 367 KB update over a 367 KB program. [HW] (Bluetooth
+  over-the-air DFU wasn't tried; its second bank would sit above the program.)
 - **A contact deleted after the switch, cut after the first chunk's rename:** 229 of 229 kept, none
   twice. [HW]
 - **Junk in the stage area** (random bytes in the spare flash before the switch, as an update could
@@ -289,10 +295,18 @@ InternalFS on QSPI companions, then littlefs 2 with the switch.
 - **Stack:** the main loop has 1264 B free after 230-contact saves, as on the littlefs 1 build (1256 B);
   the switch's own boot dips to 912 B once. The first chunk save held 14 headers on the stack and
   overflowed it; its buffers are static now. [HW]
-- **Going back to an older firmware wipes contacts and channels** (seen by accident: old firmware
-  flashed onto the converted QSPI chip formatted it). The key and settings stay, through the vault.
-- Build: every nRF52 env; the failures are the ones that failed before this work (see the commit).
+- **Going back to a littlefs 1 firmware wipes contacts and channels.** Back to the vault release
+  (f689dd02) from a switched QSPI XIAO: key, name and radio restored from the vault ("2 files restored
+  at boot"), channels and contacts gone. Updating again switched cleanly with the key kept. [HW] Back to
+  firmware older than the vault loses the key too.
+- Build: ESP32 (Heltec V3) and Pico W companions build; the STM32 companion overflowed before this work
+  (64 KB over, 440 B more now). Every build published on the flasher (24: T1, X1, WisMesh Tag,
+  T1000-E, RAK 3401 booster, AB Labs XIAO and WisBlock NiceRF; companions, repeaters, room servers)
+  builds on 939fb7d9. Other nRF52 envs weren't all built; the ones that were failed only where they
+  fail without this work.
 - Bench scripts: `tools/fsswitch_bench`.
+- The AB Labs 2.4 GHz companion leaves out the VL53L0X and BME680 drivers to fit (approved 7 Dec):
+  7.1 KB left on Bluetooth, 17.4 KB on USB.
 
 **Tests planned and not written.**
 - A host test of `DataStore`'s chunk save and load (a mock filesystem, cuts between renames); the
