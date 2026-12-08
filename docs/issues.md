@@ -452,16 +452,27 @@ These compound, so they are best fixed together.
   *fork*, **seen** 7 Dec on receiver 4 and HQ (RAK3401 + NiceRF LR2021), on the build before the shared RAM
   block too, so it isn't from that.
 - **What:** aircraft on, 90 s: 74-234 messages. `clone receive` then `clone stop`, then 90 s more: 0
-  messages (16 on the older build), with listens still running ("listening 6%"). `air off` / `air on`
+  messages (the older build: a few, probably ones that came in before the copy started), with listens
+  still running ("listening 6%"). `air off` / `air on`
   doesn't bring it back; a reboot does. On HQ the next `clone receive` failed: "couldn't start the radio
   link". Meshtastic (LoRa) still heard packets after the copy. Not the front-end calibration cache:
   forgetting it when the link stops changed nothing. OOK has its own whitening and CRC settings
   (datasheet 16.3), so the link's GFSK ones aren't it either.
-- **Cost:** after any copy that ends without a reboot (a sender, a failed or stopped copy) aircraft, airport
-  weather, meters and weather sensors are deaf until the radio restarts. A finished copy's receiver
-  reboots, so it's fine.
+- **Not after a finished copy:** HQ, right after sending a whole copy (48.8 KB over FLRC), heard 44
+  aircraft messages in 90 s. So it follows a copy that was stopped or never connected.
+- **Cost:** after `clone stop`, or a copy that times out waiting, aircraft, airport weather, meters and
+  weather sensors are deaf until the radio restarts. In releases since clone copy (v1.18.0-flux.136 has it).
 - **Next:** log each SPI command's status around linkStart/linkStop and the first listen after it; compare
   the chip's settings (`GetFskPacketParams`, gain, fallback mode, DIO IRQ config) before and after a copy.
+
+### 48. Aircraft leaves the loop stack under 600 B free
+
+- **Where:** `aircraftLoop()` and what it calls (`MyMeshAircraft.cpp`). *fork*, **seen** 7 Dec on receiver 4
+  and HQ (RAK3401 + NiceRF USB companion): `uptime`'s low-water mark drops from about 1,350-1,550 B free to
+  488-520 B free after 90 s of aircraft, on the build before the shared RAM block and on it.
+- **Cost:** about 500 B from the 4 KB stack's end; a deeper path (a long post, the digest) could reach it.
+- **Fix idea:** find the frame with `-fstack-usage` (the 1090 decode, `describePlane`'s buffers, `text` and
+  `msg` arrays of MAX_FRAME_SIZE in the loop) and move the big ones into the aircraft's shared-block state.
 
 ## More costs of the contacts save
 

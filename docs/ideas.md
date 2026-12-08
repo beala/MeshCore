@@ -126,11 +126,15 @@ claims it in its `apply*()`. A copy takes it from the listen that's on and gives
 ends (`reclaimListens()`). X1 Bluetooth companion: 185,840 → 171,952 B of fixed RAM (−13.9 KB).
 
 - Behaviour change: a feature's lists empty when it is switched off, when another takes over, and during
-  a clone copy. Weather scans for its sensors again after a copy (how long it takes to find them wasn't
-  measured: no sensor was in range of the attic boards).
+  a clone copy. Weather scans for its sensors again after a copy: a scan of every format, 362 s with
+  Ecowitt and La Crosse both on (no sensor was in range of the attic boards to time it).
 - Tested 7 Dec on receiver 4 and HQ: each listen on in turn, switching, lists read while off, a copy
-  started and stopped mid-listen, a copy that failed to start, a reboot with Meshtastic on. Every
-  hand-over worked. It also found issue 47 (listens deaf after a copy, also on the old build).
+  started and stopped mid-listen, a copy that failed to start, a whole copy HQ to receiver 4 (48.8 KB
+  over FLRC; the receiver restarted as the backup, HQ's Meshtastic took the block back and heard again),
+  a reboot with Meshtastic on. Every hand-over worked. Aircraft and Meshtastic were heard working;
+  airport weather, meters and weather sensors heard nothing in the attic, on this build or before it,
+  so those three are not seen working. It also found issues 47 and 48 (both older than the block).
+- The fuzzers don't reach this: `fuzz_companion` builds without `USE_LR2021`, so no listen runs there.
 - Not in the group: damaged-packet repair (about 2.7 KB) and the frequency fingerprint table (0.4 KB)
   run alongside normal mesh traffic.
 
