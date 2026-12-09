@@ -45,6 +45,13 @@ env:
     ab_labs_wisblock_nicerf_LoRa2021F33-2G4_companion_radio_ble
     ab_labs_wisblock_nicerf_LoRa2021F33-2G4_repeater
     RAK_3401_repeater
+    Heltec_t1_maint
+    MeshTracker_X1_maint
+    RAK_WisMesh_Tag_maint
+    t1000e_maint
+    RAK_3401_maint
+    AB_Xiao_nrf52_LR2021_maint
+    ab_labs_wisblock_nicerf_LoRa2021F33-2G4_maint
   KEEP_RELEASES: 10  # older releases (and their tags) are deleted
   # our releases' tags: v1.18.0-flux.124, and the older beala-<sha>
   RELEASE_TAGS: '^(v[0-9]+[.][0-9]+[.][0-9]+-flux[.][0-9]+|beala-[0-9a-f]+)$'
