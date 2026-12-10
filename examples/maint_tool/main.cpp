@@ -74,29 +74,46 @@ static bool qspi_cmd(uint8_t op, uint8_t* rx, nrf_qspi_cinstr_len_t len) {
   return nrfx_qspi_cinstr_xfer(&c, NULL, rx) == NRFX_SUCCESS;
 }
 
-static void qspi_start() {
-  nrfx_qspi_config_t cfg;
-  memset(&cfg, 0, sizeof(cfg));
-  cfg.pins.sck_pin = g_ADigitalPinMap[PIN_QSPI_SCK];
-  cfg.pins.csn_pin = g_ADigitalPinMap[PIN_QSPI_CS];
-  cfg.pins.io0_pin = g_ADigitalPinMap[PIN_QSPI_IO0];
-  cfg.pins.io1_pin = g_ADigitalPinMap[PIN_QSPI_IO1];
-  cfg.pins.io2_pin = g_ADigitalPinMap[PIN_QSPI_IO2];
-  cfg.pins.io3_pin = g_ADigitalPinMap[PIN_QSPI_IO3];
-  cfg.prot_if.readoc = NRF_QSPI_READOC_FASTREAD;     // single line: works whatever the chip's quad setting
-  cfg.prot_if.writeoc = NRF_QSPI_WRITEOC_PP;
-  cfg.prot_if.addrmode = NRF_QSPI_ADDRMODE_24BIT;
-  cfg.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV2;
-  cfg.phy_if.spi_mode = NRF_QSPI_MODE_0;
-  if (nrfx_qspi_init(&cfg, NULL, NULL) != NRFX_SUCCESS) return;
-  qspi_cmd(0xAB, NULL, NRF_QSPI_CINSTR_LEN_1B);      // out of deep power-down, if the firmware put it there
-  delay(1);
-  uint8_t id[3] = {0, 0, 0};
-  if (!qspi_cmd(0x9F, id, NRF_QSPI_CINSTR_LEN_4B)) return;
-  if (id[0] == 0x00 || id[0] == 0xFF || id[2] < 16 || id[2] > 27) return;   // nothing (sane) answered
-  qspi_size = 1u << id[2];
-}
+static bool qspi_up = false;          // the nRF52's QSPI block is started
+static uint8_t qspi_id[3] = {0, 0, 0};   // the last answer to "read id", for the browser to show
 
+// Starts the QSPI block and asks the chip who it is, for up to about 200 ms. A chip whose power the
+// board switches (the X1's, on PIN_FLASH_EN) has only just been turned on when this first runs and
+// answers nothing for some milliseconds, so one try isn't enough. Called again by every info request
+// until a chip has answered.
+static void qspi_start() {
+  if (qspi_size) return;
+  if (!qspi_up) {
+    nrfx_qspi_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.pins.sck_pin = g_ADigitalPinMap[PIN_QSPI_SCK];
+    cfg.pins.csn_pin = g_ADigitalPinMap[PIN_QSPI_CS];
+    cfg.pins.io0_pin = g_ADigitalPinMap[PIN_QSPI_IO0];
+    cfg.pins.io1_pin = g_ADigitalPinMap[PIN_QSPI_IO1];
+    cfg.pins.io2_pin = g_ADigitalPinMap[PIN_QSPI_IO2];
+    cfg.pins.io3_pin = g_ADigitalPinMap[PIN_QSPI_IO3];
+    cfg.prot_if.readoc = NRF_QSPI_READOC_FASTREAD;     // single line: works whatever the chip's quad setting
+    cfg.prot_if.writeoc = NRF_QSPI_WRITEOC_PP;
+    cfg.prot_if.addrmode = NRF_QSPI_ADDRMODE_24BIT;
+    cfg.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV2;
+    cfg.phy_if.spi_mode = NRF_QSPI_MODE_0;
+    if (nrfx_qspi_init(&cfg, NULL, NULL) != NRFX_SUCCESS) {
+      nrfx_qspi_uninit();   // so the next try can start it again
+      return;
+    }
+    qspi_up = true;
+  }
+  for (int k = 0; k < 20 && !qspi_size; k++) {
+    delay(10);
+    qspi_cmd(0xAB, NULL, NRF_QSPI_CINSTR_LEN_1B);      // out of deep power-down, if the firmware put it there
+    delay(1);
+    uint8_t id[3] = {0, 0, 0};
+    if (!qspi_cmd(0x9F, id, NRF_QSPI_CINSTR_LEN_4B)) continue;
+    memcpy(qspi_id, id, 3);
+    if (id[0] == 0x00 || id[0] == 0xFF || id[2] < 16 || id[2] > 27) continue;   // nothing (sane) answered
+    qspi_size = 1u << id[2];
+  }
+}
 static bool qspi_read(uint32_t addr, uint8_t* dst) { return nrfx_qspi_read(dst, SECTOR, addr) == NRFX_SUCCESS; }
 static bool qspi_erase(uint32_t addr) { return nrfx_qspi_erase(NRF_QSPI_ERASE_LEN_4KB, addr) == NRFX_SUCCESS; }
 static bool qspi_write(uint32_t addr, const uint8_t* data) {
@@ -126,6 +143,9 @@ static bool range_ok(char s, uint32_t addr, uint32_t len, bool writing) {
 }
 
 static void cmd_info() {
+#if defined(MAINT_QSPI)
+  qspi_start();   // again, if no chip answered at the start
+#endif
   char out[400];
   int n = snprintf(out, sizeof(out),
     "{\"maint\":%d,\"board\":\"%s\",\"id\":\"%08lx%08lx\",\"app\":%lu,"
@@ -134,13 +154,13 @@ static void cmd_info() {
     (unsigned long)(uintptr_t)__isr_vector, (unsigned long)DATA_START, (unsigned long)(DATA_END - DATA_START));
   if (qspi_size && n > 0 && n < (int)sizeof(out))
     n += snprintf(out + n, sizeof(out) - n, ",{\"s\":\"q\",\"name\":\"qspi\",\"addr\":0,\"len\":%lu}", (unsigned long)qspi_size);
-#if defined(MAINT_QSPI)
-  const bool want_qspi = true;
-#else
-  const bool want_qspi = false;
-#endif
   if (n > 0 && n < (int)sizeof(out))
-    snprintf(out + n, sizeof(out) - n, "],\"qspi_expected\":%s}", want_qspi ? "true" : "false");
+#if defined(MAINT_QSPI)
+    snprintf(out + n, sizeof(out) - n, "],\"qspi_expected\":true,\"qspi_id\":\"%02x%02x%02x\"}",
+             qspi_id[0], qspi_id[1], qspi_id[2]);
+#else
+    snprintf(out + n, sizeof(out) - n, "],\"qspi_expected\":false}");
+#endif
   reply(out);
 }
 
