@@ -2,8 +2,8 @@
 #include <gtest/gtest.h>
 #include <helpers/QuietChannels.h>
 
-static const uint8_t A[QUIET_ID_LEN] = { 1, 2, 3, 4, 5, 6, 7, 8 };
-static const uint8_t B[QUIET_ID_LEN] = { 9, 2, 3, 4, 5, 6, 7, 8 };
+static const uint8_t A[QUIET_ID_LEN] = { 1, 2, 3, 4 };
+static const uint8_t B[QUIET_ID_LEN] = { 9, 2, 3, 4 };
 
 struct Table {
   uint8_t ids[QUIET_MAX * QUIET_ID_LEN];

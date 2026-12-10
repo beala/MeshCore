@@ -1075,7 +1075,7 @@ void MyMesh::onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uin
 void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
                                   const char *text) {
 #ifdef MAX_GROUP_CHANNELS
-  if (quietDrops(channel)) return;      // a quiet channel, not open (docs/quiet_channels.md)
+  if (quietOn(channel, false)) return;      // a quiet channel, not open (docs/quiet_channels.md)
 #endif
   if (blockChannelText(text)) return;   // blocked (docs/blocking.md); it has been forwarded already
   int i = 0;
@@ -1799,7 +1799,7 @@ void MyMesh::handleCmdFrame(size_t len) {
         queueChatCommand(from, msg_timestamp, &text[1], len - i - 1);
       } else if (success && sendGroupMessage(msg_timestamp, channel.channel, _prefs.node_name, text, tlen)) {
 #ifdef MAX_GROUP_CHANNELS
-        quietSent(channel.channel);   // a quiet channel opens for the replies
+        quietOn(channel.channel, true);   // a quiet channel opens for the replies
 #endif
         writeOKFrame();
       } else {

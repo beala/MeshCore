@@ -5,6 +5,9 @@
 // The table, its timing and its counts are in src/helpers/QuietChannels.h (plain C++, unit tested).
 // This file wires it to the companion: the two hooks and the command.
 
+// Built for size: none of this is on a hot path (the firmware as a whole is built for speed).
+#pragma GCC optimize("Os")
+
 #include "MyMesh.h"
 
 #ifdef MAX_GROUP_CHANNELS
@@ -18,20 +21,16 @@ static void quietId(const mesh::GroupChannel& ch, uint8_t id[QUIET_ID_LEN]) {
   memcpy(id, h, QUIET_ID_LEN);
 }
 
-// A message someone sent on a channel: true if it's to be dropped
-bool MyMesh::quietDrops(const mesh::GroupChannel& channel) {
+// A message on a channel, heard (sent false) or sent by the owner (sent true).
+// Heard: true if it's to be dropped. Sent: a quiet channel opens for 5 minutes.
+bool MyMesh::quietOn(const mesh::GroupChannel& channel, bool sent) {
   if (!_prefs.anyQuiet()) return false;   // the usual case: no hash to work out
   uint8_t id[QUIET_ID_LEN];
   quietId(channel, id);
-  return _quiet.drops(id, (uint32_t) _ms->getMillis());
-}
-
-// The owner sent a message on a channel: a quiet one opens for 5 minutes
-void MyMesh::quietSent(const mesh::GroupChannel& channel) {
-  if (!_prefs.anyQuiet()) return;
-  uint8_t id[QUIET_ID_LEN];
-  quietId(channel, id);
-  _quiet.sent(id, (uint32_t) _ms->getMillis());
+  uint32_t now = (uint32_t) _ms->getMillis();
+  if (!sent) return _quiet.drops(id, now);
+  _quiet.sent(id, now);
+  return false;
 }
 
 // Frees the places held by channels this radio no longer has. \returns  true if any was freed
@@ -64,26 +63,26 @@ void MyMesh::handleQuietSlash(const ChannelDetails& ch, const char* arg, char* r
 
   if (*arg == 0) {
     if (i < 0) {
-      snprintf(reply, cap, "> %.31s: not quiet. /quiet on ignores what others send here until you send something", ch.name);
+      snprintf(reply, cap, "> %.31s: not quiet", ch.name);
       return;
     }
     uint32_t left = (_quiet.openFor(i, now) + 999) / 1000;
     if (left > 0) {
-      snprintf(reply, cap, "> %.31s: quiet, open for %u min %u s more. %u ignored since the radio started",
+      snprintf(reply, cap, "> %.31s: quiet, open %u min %u s more. %u ignored",
                ch.name, (unsigned) (left / 60), (unsigned) (left % 60), (unsigned) _quiet.dropped(i));
     } else {
-      snprintf(reply, cap, "> %.31s: quiet. %u ignored since the radio started", ch.name, (unsigned) _quiet.dropped(i));
+      snprintf(reply, cap, "> %.31s: quiet. %u ignored", ch.name, (unsigned) _quiet.dropped(i));
     }
   } else if (strcmp(arg, "on") == 0) {
     bool is_new = i < 0;
     i = _quiet.add(id);
     if (i < 0 && quietPrune()) i = _quiet.add(id);
     if (i < 0) {
-      snprintf(reply, cap, "Error: %d channels are quiet already, the most there can be", QUIET_MAX);
+      snprintf(reply, cap, "Error: %d channels are quiet, the most there can be", QUIET_MAX);
       return;
     }
     if (is_new) _block_save_pending = true;   // loop() saves the settings
-    snprintf(reply, cap, "OK - %.31s is quiet: messages here are ignored until you send one, then shown for %d minutes",
+    snprintf(reply, cap, "OK - %.31s is quiet until you send here, then open %d min",
              ch.name, (int) (QUIET_OPEN_MS / 60000UL));
   } else if (strcmp(arg, "off") == 0) {
     if (i < 0) {
@@ -93,12 +92,12 @@ void MyMesh::handleQuietSlash(const ChannelDetails& ch, const char* arg, char* r
     unsigned n = _quiet.dropped(i);
     _quiet.remove(i);
     _block_save_pending = true;
-    snprintf(reply, cap, "OK - %.31s is back to normal. %u were ignored", ch.name, n);
+    snprintf(reply, cap, "OK - %.31s is normal again. %u were ignored", ch.name, n);
   } else if (i < 0 && (strcmp(arg, "open") == 0 || strcmp(arg, "now") == 0)) {
-    snprintf(reply, cap, "Error: %.31s isn't quiet. Send /quiet on first", ch.name);
+    snprintf(reply, cap, "Error: %.31s isn't quiet", ch.name);
   } else if (strcmp(arg, "open") == 0) {
     _quiet.open(i, now);
-    snprintf(reply, cap, "OK - %.31s is open for %d minutes", ch.name, (int) (QUIET_OPEN_MS / 60000UL));
+    snprintf(reply, cap, "OK - %.31s is open %d min", ch.name, (int) (QUIET_OPEN_MS / 60000UL));
   } else if (strcmp(arg, "now") == 0) {
     _quiet.close(i);
     snprintf(reply, cap, "OK - %.31s is quiet again", ch.name);

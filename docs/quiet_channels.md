@@ -48,4 +48,4 @@ Only channel text messages are affected. Direct messages, adverts and the receiv
 - End to end on a PC with two companions: `test/fuzz/check_companion_quiet.cpp` (run by
   `test/fuzz/run.sh`).
 
-Cost on an nRF52 companion: 2.4 KB of flash and 144 bytes of RAM.
+Cost on an nRF52 companion: 2.3 KB of flash and 112 bytes of RAM.

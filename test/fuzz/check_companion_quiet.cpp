@@ -53,7 +53,7 @@ int main() {
     check(has({ r }, "#bots: not quiet"), "/quiet says the channel isn't quiet", r);
     radio_driver.sent.clear();
     r = slash(b, 1, "/quiet on");
-    check(has({ r }, "OK - #bots is quiet"), "/quiet on", r);
+    check(has({ r }, "OK - #bots is quiet until you send here"), "/quiet on", r);
     check(radio_driver.sent.empty(), "and sends nothing");
 
     a.frame(msgOn(1, "two"));
@@ -76,7 +76,7 @@ int main() {
     air(a, b);
     check(has(b.sync(), "c:Bob: pong"), "after the owner sends, replies reach the app");
     r = slash(b, 1, "/quiet");
-    check(has({ r }, "quiet, open for 4 min") && has({ r }, "2 ignored"), "/quiet says how long it stays open", r);
+    check(has({ r }, "quiet, open 4 min") && has({ r }, "2 ignored"), "/quiet says how long it stays open", r);
 
     g_mock_millis += 4 * 60 * 1000;
     a.frame(msgOn(1, "late pong"));
@@ -89,7 +89,7 @@ int main() {
 
     // by hand
     r = slash(b, 1, "/quiet open");
-    check(has({ r }, "OK - #bots is open for 5 minutes"), "/quiet open", r);
+    check(has({ r }, "OK - #bots is open 5 min"), "/quiet open", r);
     a.frame(msgOn(1, "by hand"));
     air(a, b);
     check(has(b.sync(), "c:Bob: by hand"), "and it is open");
@@ -133,7 +133,7 @@ int main() {
     check(b2.sync().empty(), "the quiet channel is still quiet in another slot");
 
     r = slash(b2, 3, "/quiet off");
-    check(has({ r }, "OK - #bots is back to normal. 2 were ignored"), "/quiet off", r);
+    check(has({ r }, "OK - #bots is normal again. 2 were ignored"), "/quiet off", r);
     a.frame(msgOn(3, "normal again"));
     air(a, b2);
     check(has(b2.sync(), "c:Bob: normal again"), "and messages reach the app again");

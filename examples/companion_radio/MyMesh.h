@@ -428,8 +428,7 @@ private:
   // loop() like the blocking rules (_block_save_pending).
   QuietChannels _quiet{_prefs.quiet_ids};
 #ifdef MAX_GROUP_CHANNELS
-  bool quietDrops(const mesh::GroupChannel& channel);
-  void quietSent(const mesh::GroupChannel& channel);
+  bool quietOn(const mesh::GroupChannel& channel, bool sent);
   bool quietPrune();
   void handleQuietSlash(const ChannelDetails& ch, const char* arg, char* reply);
 #endif

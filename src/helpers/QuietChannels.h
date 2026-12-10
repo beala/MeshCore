@@ -12,7 +12,7 @@
 #include <string.h>
 
 #define QUIET_MAX       8
-#define QUIET_ID_LEN    8
+#define QUIET_ID_LEN    4
 #define QUIET_OPEN_MS   (5UL * 60UL * 1000UL)   // how long a send keeps the channel open
 
 class QuietChannels {
