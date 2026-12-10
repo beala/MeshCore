@@ -21,6 +21,9 @@ FUZZ_WRITE_SEEDS=.pio/fuzz/seeds_chunks .pio/fuzz/fuzz_chunks -runs=0 .pio/fuzz/
 .pio/fuzz/check_companion_block > .pio/fuzz/check_companion_block.log 2>&1 || {
   cat .pio/fuzz/check_companion_block.log; echo "check_companion_block failed"; exit 1; }
 echo "check_companion_block: $(tail -1 .pio/fuzz/check_companion_block.log)"
+.pio/fuzz/check_companion_quiet > .pio/fuzz/check_companion_quiet.log 2>&1 || {
+  cat .pio/fuzz/check_companion_quiet.log; echo "check_companion_quiet failed"; exit 1; }
+echo "check_companion_quiet: $(tail -1 .pio/fuzz/check_companion_quiet.log)"
 
 # Several at a time, one per CPU core (FUZZ_JOBS to change), each for the full SECONDS_EACH
 JOBS=${FUZZ_JOBS:-$(nproc)}

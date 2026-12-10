@@ -689,7 +689,8 @@ void MyMesh::handleSlashCommand(const ChatRef& from, char* cmd, char* reply) {
                        "//text: send text starting with /");
       strcpy(reply, "/block: names heard here lately\n"
                     "/block <name>: hide them and @[name] mentions\n"
-                    "/unblock <name>: show them again");
+                    "/unblock <name>: show them again\n"
+                    "/quiet on|off: ignore others here until you send");
       if (_dbg) strcat(reply, "\n/fill <n>: n test messages here when the app disconnects");
     } else if (strcmp(cmd, "fill") == 0 && !_dbg) {
       strcpy(reply, "Error: /fill is a test command: send \"set dbg on\" in the Radio console first");
@@ -712,6 +713,8 @@ void MyMesh::handleSlashCommand(const ChatRef& from, char* cmd, char* reply) {
       }
     } else if (strcmp(cmd, "block") == 0 || strcmp(cmd, "unblock") == 0) {
       handleBlockSlash(from, cmd[0] == 'u', arg, reply);
+    } else if (strcmp(cmd, "quiet") == 0) {
+      handleQuietSlash(ch, arg, reply);
     } else if (strcmp(cmd, "crypto") == 0 && *arg == 0) {
       sprintf(reply, "> %s: %s", ch.name, CryptoPolicyTable::name(getCryptoPolicy(ch.channel.secret)));
     } else if (strcmp(cmd, "crypto") == 0) {
@@ -1071,6 +1074,9 @@ void MyMesh::onSignedMessageRecv(const ContactInfo &from, mesh::Packet *pkt, uin
 
 void MyMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
                                   const char *text) {
+#ifdef MAX_GROUP_CHANNELS
+  if (quietDrops(channel)) return;      // a quiet channel, not open (docs/quiet_channels.md)
+#endif
   if (blockChannelText(text)) return;   // blocked (docs/blocking.md); it has been forwarded already
   int i = 0;
   if (app_target_ver >= 3) {
@@ -1792,6 +1798,9 @@ void MyMesh::handleCmdFrame(size_t len) {
         from.channel_idx = channel_idx;
         queueChatCommand(from, msg_timestamp, &text[1], len - i - 1);
       } else if (success && sendGroupMessage(msg_timestamp, channel.channel, _prefs.node_name, text, tlen)) {
+#ifdef MAX_GROUP_CHANNELS
+        quietSent(channel.channel);   // a quiet channel opens for the replies
+#endif
         writeOKFrame();
       } else {
         writeErrFrame(ERR_CODE_NOT_FOUND); // bad channel_idx
@@ -3910,6 +3919,8 @@ void MyMesh::loop() {
     _crypto_save_pending = false;
     if (!_crypto_lost) saveCryptoPolicies();
   }
+
+  if (_quiet.anyOpen()) _quiet.tick((uint32_t) _ms->getMillis());   // close the quiet channels whose time is up
 
   if (_block_save_pending) {   // blocking rules changed by a command: saved here, not deep in its handler
     _block_save_pending = false;

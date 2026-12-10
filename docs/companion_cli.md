@@ -612,6 +612,7 @@ Radio parameters are common to all roles and handled by `CommonRadioPrefs`.
 - Patterns: `*` any run, `?` one byte, `\*` `\?` `\\` themselves, ASCII letters in either case, whole name or whole text (`*buy crypto*` for a phrase anywhere). At most 31 bytes; 256 bytes and 40 rules in all.
 - Blocked channel messages, adverts and direct messages never reach the app or the screen. Favourites are never caught by a name rule in an advert or direct message.
 - In a chat: `/block` and `/unblock` (a channel: by name; a direct message: that contact by key). See [Blocking](blocking.md).
+- In a channel: `/quiet on` ignores what others send there until you send something. See [Quiet channels](quiet_channels.md).
 - Rules are saved in the settings and go along with `clone`.
 
 #### Copy this radio to another

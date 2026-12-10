@@ -5,6 +5,7 @@
 #include <helpers/CommonGpsPrefs.h>
 #include <helpers/DynamicConfigSerializer.h>
 #include <helpers/BlockList.h>
+#include <helpers/QuietChannels.h>
 
 #define TELEM_MODE_DENY            0
 #define TELEM_MODE_ALLOW_FLAGS     1     // use contact.flags
@@ -54,6 +55,8 @@ public:
   uint8_t  block_rules[BLOCK_BUF_SIZE];
   uint8_t  block_n = 0;
   uint16_t block_u = 0;
+  // quiet channels (src/helpers/QuietChannels.h, docs/quiet_channels.md): a hash of each one's key
+  uint8_t  quiet_ids[QUIET_MAX * QUIET_ID_LEN];
   uint8_t  gps_enabled = 0;      // GPS enabled flag (0=disabled, 1=enabled)
   uint32_t gps_interval = 0;     // GPS read interval in seconds
   uint32_t gps_period = 0;       // periodic acquisition interval in seconds
@@ -451,6 +454,24 @@ private:
   };
   BlockPrefs block_prefs;
 
+  // The quiet channels: one key for each in use
+  class QuietPrefs : public ConfigSerializer {
+    NodePrefs* _parent;
+  protected:
+    void structure() override {
+      static const uint8_t unused[QUIET_ID_LEN] = { 0 };
+      for (int i = 0; i < QUIET_MAX; i++) {
+        uint8_t* rec = &_parent->quiet_ids[i * QUIET_ID_LEN];
+        if (_context->op() == OP::WRITE && memcmp(rec, unused, QUIET_ID_LEN) == 0) continue;
+        char key[4] = { 'c', (char)('0' + i), 0 };
+        def(key, (void *) rec, QUIET_ID_LEN);
+      }
+    }
+  public:
+    QuietPrefs(NodePrefs* parent) : _parent(parent) { }
+  };
+  QuietPrefs quiet_prefs;
+
   DynamicConfigSerializer custom;
 
 #ifdef ENABLE_WIFI_INTERFACE
@@ -506,6 +527,7 @@ protected:
     def("custom", custom);
     def("find", find);
     if (_context->op() != OP::WRITE || block_rules[0] != 0) def("block", block_prefs);   // nothing when no rules
+    if (_context->op() != OP::WRITE || anyQuiet()) def("quiet", quiet_prefs);   // nothing when none
     def("mt", mt);
     def("wx", wx);
     def("air", air);
@@ -520,7 +542,7 @@ protected:
 #endif
   }
 public:
-  NodePrefs() : radio(this), gps(this), companion(this), find(this), block_prefs(this), custom(&radio)
+  NodePrefs() : radio(this), gps(this), companion(this), find(this), block_prefs(this), quiet_prefs(this), custom(&radio)
 #ifdef ENABLE_WIFI_INTERFACE
     , wifi(this)
 #endif
@@ -533,9 +555,16 @@ public:
     memset(default_scope_key, 0, sizeof(default_scope_key));
     memset(find_allow, 0, sizeof(find_allow));
     clearBlockRules();
+    clearQuiet();
   }
   // before a settings file is read over these prefs: keys missing from it must not leave old rules
   void clearBlockRules() { memset(block_rules, 0, sizeof(block_rules)); block_n = 0; block_u = 0; }
+  // the same for the quiet channels
+  void clearQuiet() { memset(quiet_ids, 0, sizeof(quiet_ids)); }
+  bool anyQuiet() const {
+    for (size_t i = 0; i < sizeof(quiet_ids); i++) if (quiet_ids[i]) return true;
+    return false;
+  }
   // new accessor methods
   bool isRepeatEn() const { return repeat.disable_fwd == 0; }
   void setRepeatEn(bool en) { repeat.disable_fwd = en ? 0 : 1; }

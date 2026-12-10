@@ -448,6 +448,7 @@ bool MyMesh::cloneCommit() {
   if (_store->getPrimaryFS()->exists("/new_prefs")) _store->getPrimaryFS()->remove("/new_prefs");   // old format
   _store->loadPrefs(_prefs);
   loadBlock();   // the sender's blocking rules came with its settings
+  _quiet.reset();   // and its quiet channels: none open, nothing counted
   _prefs.tx_power_dbm = tx;
   _prefs.ble_pin = pin;
   _prefs.rx_boosted_gain = rxgain;

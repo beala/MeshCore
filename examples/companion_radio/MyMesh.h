@@ -423,6 +423,17 @@ private:
   bool blockChannelText(const char* text);
   bool blockDirect(const ContactInfo& from);
 
+  // Quiet channels: ones only heard for 5 minutes after the owner sends there (MyMeshQuiet.cpp,
+  // docs/quiet_channels.md). Which ones is the settings' (_prefs.quiet_ids); a change is saved by
+  // loop() like the blocking rules (_block_save_pending).
+  QuietChannels _quiet{_prefs.quiet_ids};
+#ifdef MAX_GROUP_CHANNELS
+  bool quietDrops(const mesh::GroupChannel& channel);
+  void quietSent(const mesh::GroupChannel& channel);
+  bool quietPrune();
+  void handleQuietSlash(const ChannelDetails& ch, const char* arg, char* reply);
+#endif
+
   // A Meshtastic channel heard through the LR2021's on-chip scanner, shown in the app as one more,
   // receive-only channel (MyMeshMeshtastic.cpp, docs/meshtastic_channel.md)
   // its keys, the names learned and packets seen: in the shared block while Meshtastic is on (MyMeshListens.cpp)

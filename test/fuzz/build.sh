@@ -147,3 +147,11 @@ clang++ -fsanitize=fuzzer-no-link $COMPANION_FLAGS test/fuzz/check_companion_blo
   $CRYPTO/ChaChaPoly.cpp $CRYPTO/ChaCha.cpp $CRYPTO/Poly1305.cpp $CRYPTO/HKDF.cpp $CRYPTO/AuthenticatedCipher.cpp $CRYPTO/Cipher.cpp \
   -o .pio/fuzz/check_companion_block
 echo "built .pio/fuzz/check_companion_block"
+
+# Quiet channels end to end, the same way
+clang++ -fsanitize=fuzzer-no-link $COMPANION_FLAGS test/fuzz/check_companion_quiet.cpp $COMPANION_OBJ/*.o .pio/fuzz/obj/*.o \
+  $CRYPTO/AES128.cpp $CRYPTO/AES256.cpp $CRYPTO/AESCommon.cpp $CRYPTO/BlockCipher.cpp $CRYPTO/Crypto.cpp $CRYPTO/Hash.cpp \
+  $CRYPTO/SHA256.cpp $CRYPTO/SHA512.cpp $CRYPTO/Ed25519.cpp $CRYPTO/Curve25519.cpp $CRYPTO/BigNumberUtil.cpp \
+  $CRYPTO/ChaChaPoly.cpp $CRYPTO/ChaCha.cpp $CRYPTO/Poly1305.cpp $CRYPTO/HKDF.cpp $CRYPTO/AuthenticatedCipher.cpp $CRYPTO/Cipher.cpp \
+  -o .pio/fuzz/check_companion_quiet
+echo "built .pio/fuzz/check_companion_quiet"

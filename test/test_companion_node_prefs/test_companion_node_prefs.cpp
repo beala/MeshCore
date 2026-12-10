@@ -208,3 +208,40 @@ int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
+
+// ---------------------------------------------------------------- quiet channels in the settings
+
+TEST(CompanionNodePrefs, QuietChannelsRoundTrip) {
+  NodePrefs saved;
+  for (int i = 0; i < QUIET_ID_LEN; i++) {
+    saved.quiet_ids[1 * QUIET_ID_LEN + i] = (uint8_t) (0x10 + i);     // the second place
+    saved.quiet_ids[7 * QUIET_ID_LEN + i] = (uint8_t) (0xF0 + i);     // the last
+  }
+  CaptureStream output;
+  ASSERT_TRUE(saved.saveSerial(output));
+  EXPECT_NE(std::string::npos, output.text().find("quiet:{c1:\""));
+  EXPECT_NE(std::string::npos, output.text().find(",c7:\""));
+  EXPECT_EQ(std::string::npos, output.text().find("c0:"));   // only the places in use
+
+  NodePrefs loaded;
+  memset(loaded.quiet_ids, 0x77, sizeof(loaded.quiet_ids));   // whatever was there before
+  loaded.clearQuiet();
+  ReplayStream input(output.text().c_str());
+  ASSERT_TRUE(loaded.loadSerial(input));
+  EXPECT_EQ(0, memcmp(saved.quiet_ids, loaded.quiet_ids, sizeof(saved.quiet_ids)));
+}
+
+TEST(CompanionNodePrefs, NoQuietChannelsWritesNothingAndOldSettingsLoad) {
+  NodePrefs saved;
+  strcpy(saved.node_name, "plain");
+  CaptureStream output;
+  ASSERT_TRUE(saved.saveSerial(output));
+  EXPECT_EQ(std::string::npos, output.text().find("quiet"));   // the file is as it was before the feature
+
+  NodePrefs loaded;   // and such a file, from a release without it, loads with none quiet
+  loaded.clearQuiet();
+  ReplayStream input(output.text().c_str());
+  ASSERT_TRUE(loaded.loadSerial(input));
+  EXPECT_STREQ("plain", loaded.node_name);
+  EXPECT_FALSE(loaded.anyQuiet());
+}
