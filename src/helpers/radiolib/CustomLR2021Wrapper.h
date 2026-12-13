@@ -827,6 +827,14 @@ public:
         strcpy(reply, "OK");
         return true;
       }
+      if (strcmp(how, "nocal") == 0) {   // receive on a frequency the front end has no calibration for
+        snprintf(reply, REPLY_MAX, "OK - %d", (int)((CustomLR2021 *)_radio)->benchNoCal());
+        return true;
+      }
+      if (strcmp(how, "errs") == 0) {
+        snprintf(reply, REPLY_MAX, "> %04X", (unsigned)((CustomLR2021 *)_radio)->chipErrors());
+        return true;
+      }
       if (strcmp(how, "freeze") == 0) {   // every signal reading the same, until the check acts on it
         _hc_fake_frozen = true;
         strcpy(reply, "OK");
@@ -1294,6 +1302,8 @@ public:
     // here for both.
     static const uint32_t HC_EVERY_MS = 3000;
     static const uint8_t HC_MODE_RX = 4;
+    static const uint16_t HC_ERR_NO_FE_CAL = 1 << 9;   // GetErrors (datasheet 6.7.4): no front-end calibration for this Rx frequency
+    static const uint8_t HC_CAL_FIXES_MAX = 5;         // per boot: a board that can't calibrate isn't set up for ever
     static const uint32_t HC_SAMPLE_MS = 500;
     static const uint16_t HC_FROZEN_RUN = 60;
     static const uint32_t HC_MAGIC = 0x52484332;   // "RHC2"
@@ -1308,6 +1318,7 @@ public:
     };
     uint32_t _hc_at = 0, _hc_heard_at = 0;
     uint32_t _hc_checks = 0, _hc_restarts = 0, _hc_reinits = 0, _hc_reinit_fails = 0;
+    uint8_t _hc_nocal = 0, _hc_cal_fixes = 0;
     uint16_t _hc_err = 0;     // the chip's error flags when it was last found out of receive
     uint8_t _hc_bad = 0, _hc_lost = 0, _hc_mode = 0xFF;
     uint32_t _hc_sample_at = 0;
@@ -1419,6 +1430,21 @@ public:
         _hc_checks++;
         if (mode == HC_MODE_RX) {
           _hc_bad = 0;
+          // In receive, but without a front-end calibration for this frequency? Seen on a NiceRF
+          // board, 13 Dec 2026: after one boot the chip's error flags read 4200, the noise floor
+          // stood 20 dB high and nothing was heard, with no other sign; the next boot was fine.
+          uint16_t e = r->chipErrors();
+          if (e != 0xFFFF && (e & HC_ERR_NO_FE_CAL)) {
+            if (++_hc_nocal >= 2 && _hc_cal_fixes < HC_CAL_FIXES_MAX) {
+              _hc_nocal = 0;
+              _hc_cal_fixes++;
+              _hc_err = e;
+              healthReinit();
+              return;
+            }
+          } else {
+            _hc_nocal = 0;
+          }
           if (_hc_run < HC_FROZEN_RUN) _hc_held = false;
           if (_hc_run >= HC_FROZEN_RUN && !_hc_held) hangRecord(now, mode);
           if (_hc_run >= HC_FROZEN_RUN && _hc_hold) {
@@ -1575,6 +1601,7 @@ public:
                       (_hc_prod & HC_PROD_TOOK) ? "took" : "refused", (_hc_prod & HC_PROD_MOVED_MANUAL) ? "moved" : "fixed",
                       (_hc_prod & HC_PROD_MOVED_AUTO) ? "moved" : "fixed");
       }
+      if (_hc_cal_fixes && n < REPLY_MAX) n += snprintf(&reply[n], REPLY_MAX - n, " (%u uncalibrated)", (unsigned)_hc_cal_fixes);
       if (_hc_err && n < REPLY_MAX) n += snprintf(&reply[n], REPLY_MAX - n, ", errors %04X", (unsigned)_hc_err);
       if (_hc_hold && n < REPLY_MAX) snprintf(&reply[n], REPLY_MAX - n, _hc_held ? "; HUNG NOW, held" : "; hold on");
     }

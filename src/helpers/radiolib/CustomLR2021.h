@@ -501,6 +501,8 @@ private:
     // Bench only: take the chip out of receive behind the firmware's back, by a plain standby or by
     // its reset pin (which also loses its whole setup), as a fault would
     int16_t benchKill(bool hard) { return hard ? LR2021::reset() : LR2021::standby(); }
+    // Bench only: standby, then a frequency far from any the front end was calibrated for (868 MHz)
+    int16_t benchNoCal() { LR2021::standby(); return setRfFrequency(868000000UL); }
 #endif
 
     int16_t startReceive() override {
