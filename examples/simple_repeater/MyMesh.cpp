@@ -1509,6 +1509,15 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       _radio->handleCommand(command, sender_timestamp, reply)) {
     return;
   }
+  // the radio's own reports and its health check (get radio.health, .hang, .chip, .log, .fifo, .counts ...):
+  // what the driver doesn't know falls through to the commands below
+  if ((strncmp(command, "get radio.", 10) == 0 || strncmp(command, "set radio.health ", 17) == 0
+#ifdef RXHEALTH_TEST
+       || strncmp(command, "set dbg.rxkill ", 15) == 0
+#endif
+      ) && _radio->handleCommand(command, sender_timestamp, reply)) {
+    return;
+  }
 #ifdef CLOCK_CAL_TEST
   // bench: GPS pulses for checking the clock (helpers/radiolib/CustomLR2021Wrapper.h)
   if (sender_timestamp == 0 && (strncmp(command, "get pps", 7) == 0 || strncmp(command, "set flex ", 9) == 0 ||

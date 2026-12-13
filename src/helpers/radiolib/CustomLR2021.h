@@ -468,6 +468,27 @@ private:
       return readRegMem32(0x00F30154UL, &v, 1) == RADIOLIB_ERR_NONE ? (uint8_t)((v >> 20) & 0x0F) : 0;
     }
 
+    // For the record of a hang (the wrapper's health check): what the chip can say about itself.
+    // reg: 0xF30154 (AGC: step now 23:20, manual 19:16), 0xF3012C (gain per step), 0xF301A8 (instant
+    // RSSI), none in the datasheet, all read on hardware before (lr2021-re UNDOCUMENTED.md).
+    // st: the chip's LoRa counts (packets, CRC errors, header errors, false syncs). ps: the last
+    // packet's status, 10 bytes as the chip gives them. Unread values stay 0.
+    void hangRead(uint32_t reg[3], uint16_t* err, uint16_t* fifo, uint16_t st[4], uint8_t ps[10]) {
+      static const uint32_t addr[3] = { 0x00F30154UL, 0x00F3012CUL, 0x00F301A8UL };
+      for (int i = 0; i < 3; i++) {
+        reg[i] = 0;
+        readRegMem32(addr[i], &reg[i], 1);
+      }
+      *err = 0; *fifo = 0;
+      getErrors(err);
+      getRxFifoLevel(fifo);
+      st[0] = st[1] = st[2] = st[3] = 0;
+      getLoRaRxStats(&st[0], &st[1], &st[2], &st[3]);
+      memset(ps, 0, 10);
+      SPIcommand(RADIOLIB_LR2021_CMD_GET_LORA_PACKET_STATUS, false, ps, 10);
+    }
+    uint16_t rxSeen() const { return _rx_seen; }
+
     // Has the chip lost what std_init() gave it? A chip reset (a dip in its supply, datasheet 4.2)
     // puts every register back to its default and empties PRAM, so Semtech's patch is gone. Only
     // answerable while that patch is what was loaded (not the scanner). One register read.

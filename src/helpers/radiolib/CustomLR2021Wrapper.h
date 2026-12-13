@@ -804,6 +804,17 @@ public:
       formatHealth(reply);
       return true;
     }
+    if (strcmp(command, "get radio.hang") == 0 || strcmp(command, "get radio.hang.reg") == 0 ||
+        strcmp(command, "get radio.hang.log") == 0) {
+      formatHang(reply, command[14] == 0 ? 1 : command[15] == 'r' ? 2 : 3);
+      return true;
+    }
+    if (strcmp(command, "set radio.health hold") == 0 || strcmp(command, "set radio.health on") == 0) {
+      _hc_hold = command[17] == 'h';
+      if (!_hc_hold) _hc_held = false;
+      strcpy(reply, _hc_hold ? "OK - a hang will be recorded and left hung" : "OK");
+      return true;
+    }
     if (strcmp(command, "get radio.health.before") == 0) {
       formatHealthBefore(reply);
       return true;
@@ -1303,6 +1314,17 @@ public:
     uint16_t _hc_run = 0;     // signal readings in a row that were the same
     float _hc_rssi = 0;       // the last signal reading
     uint32_t _hc_frozen = 0;  // restarts that were for a receiver hung in receive
+    // The record of the last hang, taken before anything is done about it: 'get radio.hang'
+    struct HangSnap {
+      uint32_t at_ms, heard_before_ms, irq, reg[3], resyncs;
+      uint16_t err, fifo, st[4], seen;
+      uint8_t mode, pkt, flags, nev;   // flags: 1 an interrupt was waiting to be read, 2 heard_before_ms is real
+      uint8_t ps[10];
+      struct { uint32_t before_ms; char what; uint16_t arg; } ev[5];   // the log's newest events then
+    } _hang = {};
+    bool _hang_any = false;
+    bool _hc_hold = false;    // 'set radio.health hold': a hang is recorded and left alone, to be looked at
+    bool _hc_held = false;    // hung now, recorded, left alone
     uint8_t _hc_frozen_gain = 0;   // the AGC's gain step at the last of those, before the restart (0: unread)
     uint16_t _hc_frozen_gain_run = 0;   // and for how many readings in a row it had been on that step
     uint8_t _hc_gain = 0;          // the AGC's gain step at the last reading
@@ -1397,6 +1419,13 @@ public:
         _hc_checks++;
         if (mode == HC_MODE_RX) {
           _hc_bad = 0;
+          if (_hc_run < HC_FROZEN_RUN) _hc_held = false;
+          if (_hc_run >= HC_FROZEN_RUN && !_hc_held) hangRecord(now, mode);
+          if (_hc_run >= HC_FROZEN_RUN && _hc_hold) {
+            if (!_hc_held) logEvent('W', 0xFF);   // hung, and left that way
+            _hc_held = true;
+            return;
+          }
           if (_hc_run >= HC_FROZEN_RUN) {   // hung in receive
             _hc_frozen_gain = _hc_gain;
             _hc_frozen_gain_run = _hc_gain_run;
@@ -1423,6 +1452,56 @@ public:
         _hc_restarts++;
         logEvent('W', mode);
         idle();   // the next recvRaw() starts receive
+      }
+    }
+
+    // The receiver is hung in receive: write down what the chip and the wrapper say, before the
+    // AGC is prodded and receive started again (both would wipe it)
+    void hangRecord(uint32_t now, uint8_t mode) {
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      HangSnap& h = _hang;
+      h.at_ms = now;
+      h.flags = (isIrqPending() ? 1 : 0) | (_hc_heard ? 2 : 0);
+      h.heard_before_ms = _hc_heard ? now - _hc_heard_at : 0;
+      h.mode = mode;
+      h.pkt = 0xFF;
+      h.irq = r->chipStatus(NULL, &h.pkt);
+      r->hangRead(h.reg, &h.err, &h.fifo, h.st, h.ps);
+      h.seen = r->rxSeen();
+      h.resyncs = r->rxResyncs();
+      h.nev = 0;
+      for (int i = 0; i < _radio_log.count() && h.nev < 5; i++) {
+        const RadioEvent& e = _radio_log.get(i);
+        h.ev[h.nev].before_ms = now - e.at_millis;
+        h.ev[h.nev].what = e.what;
+        h.ev[h.nev].arg = e.arg;
+        h.nev++;
+      }
+      _hang_any = true;
+    }
+
+    // 'get radio.hang' part 1 (state), 2 (.reg: registers and packet status), 3 (.log: counts, and the log before it)
+    void formatHang(char* reply, int part) {
+      if (!_hang_any) {
+        strcpy(reply, "> no hang recorded");
+        return;
+      }
+      const HangSnap& h = _hang;
+      if (part == 1) {
+        int n = snprintf(reply, REPLY_MAX, "> %lu s ago, heard %ld s before: mode %u pkt %u irq %08lx err %04x fifo %u",
+                         (unsigned long)((millis() - h.at_ms) / 1000), (h.flags & 2) ? (long)(h.heard_before_ms / 1000) : -1L,
+                         h.mode, h.pkt, (unsigned long)h.irq, h.err, h.fifo);
+        if (n < REPLY_MAX) snprintf(&reply[n], REPLY_MAX - n, "%s%s", (h.flags & 1) ? ", irq waiting" : "", _hc_held ? ", HELD" : "");
+      } else if (part == 2) {
+        int n = snprintf(reply, REPLY_MAX, "> agc %08lx gains %08lx rssi %08lx, status", (unsigned long)h.reg[0],
+                         (unsigned long)h.reg[1], (unsigned long)h.reg[2]);
+        for (int i = 0; i < 10 && n < REPLY_MAX; i++) n += snprintf(&reply[n], REPLY_MAX - n, " %02x", h.ps[i]);
+      } else {
+        int n = snprintf(reply, REPLY_MAX, "> chip count %u/%u/%u/%u ours %u, resyncs %lu; before it, ms:", h.st[0], h.st[1],
+                         h.st[2], h.st[3], h.seen, (unsigned long)h.resyncs);
+        for (int i = 0; i < h.nev && n < REPLY_MAX; i++) {
+          n += snprintf(&reply[n], REPLY_MAX - n, " %lu%c%u", (unsigned long)h.ev[i].before_ms, h.ev[i].what, (unsigned)h.ev[i].arg);
+        }
       }
     }
 
@@ -1496,7 +1575,8 @@ public:
                       (_hc_prod & HC_PROD_TOOK) ? "took" : "refused", (_hc_prod & HC_PROD_MOVED_MANUAL) ? "moved" : "fixed",
                       (_hc_prod & HC_PROD_MOVED_AUTO) ? "moved" : "fixed");
       }
-      if (_hc_err && n < REPLY_MAX) snprintf(&reply[n], REPLY_MAX - n, ", errors %04X", (unsigned)_hc_err);
+      if (_hc_err && n < REPLY_MAX) n += snprintf(&reply[n], REPLY_MAX - n, ", errors %04X", (unsigned)_hc_err);
+      if (_hc_hold && n < REPLY_MAX) snprintf(&reply[n], REPLY_MAX - n, _hc_held ? "; HUNG NOW, held" : "; hold on");
     }
 
     // The run before this one, as it stood at its last check (nRF52: kept through the restart)
