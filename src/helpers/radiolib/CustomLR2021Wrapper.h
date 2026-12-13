@@ -330,8 +330,24 @@ public:
       if (fn.lvl_before != fn.plen || len <= 0) _ft_oddlog.add(fn);
     }
 #else
+#ifdef RXHEALTH_TEST
+    // Bench. 1: every interrupt is dropped unread, until the health check starts receive again (one
+    // lost edge alone heals at the next packet: the chip raises the line again); 2: once, a read
+    // that found nothing with a chip count that says nothing new (see below).
+    bool empty_read = false;
+    if (_hc_drop_irq && had_irq && was_rx && !r->isScanning()) {
+      clearIrqPending();
+      if (_hc_drop_irq == 1) return 0;
+      r->benchTakeCount();
+      empty_read = true;
+      _hc_drop_irq = 0;
+    }
+    int len = empty_read ? 0 : RadioLibWrapper::recvRaw(bytes, sz);
+#else
     int len = RadioLibWrapper::recvRaw(bytes, sz);
 #endif
+#endif
+    if (had_irq) _irq_served++;
     if (had_irq) r->resetActivity();   // that packet is over: its flags were cleared with the read
     // Another packet may have finished with no interrupt edge to say so (see CustomLR2021::readData)
     if (had_irq && was_rx && isInRecvMode() && r->rxPacketWaiting()) {
@@ -843,6 +859,11 @@ public:
         snprintf(reply, REPLY_MAX, "> %04X", (unsigned)((CustomLR2021 *)_radio)->chipErrors());
         return true;
       }
+      if (strcmp(how, "irq") == 0 || strcmp(how, "irq0") == 0) {   // lose the next packet's interrupt (see recvRaw)
+        _hc_drop_irq = how[3] ? 2 : 1;
+        strcpy(reply, how[3] ? "> the next read will find nothing" : "> interrupts dropped until receive is restarted");
+        return true;
+      }
       if (strcmp(how, "freeze") == 0) {   // every signal reading the same, until the check acts on it
         _hc_fake_frozen = true;
         strcpy(reply, "OK");
@@ -1328,6 +1349,10 @@ public:
     uint32_t _hc_at = 0, _hc_heard_at = 0;
     uint32_t _hc_checks = 0, _hc_restarts = 0, _hc_reinits = 0, _hc_reinit_fails = 0;
     uint8_t _hc_nocal = 0, _hc_cal_fixes = 0;
+    uint32_t _irq_served = 0;        // interrupts recvRaw() has acted on
+    uint32_t _hc_done_served = 0;    // that count when RxDone was last seen set
+    bool _hc_done_seen = false;      // RxDone was set at the last check
+    uint16_t _hc_unread = 0;         // times a finished packet sat unread from one check to the next
     uint16_t _rx_unread_cleared = 0; // times a read found nothing and RxDone was still set (see recvRaw)
     uint16_t _hc_err = 0;     // the chip's error flags when it was last found out of receive
     uint8_t _hc_bad = 0, _hc_lost = 0, _hc_mode = 0xFF;
@@ -1355,6 +1380,7 @@ public:
     int16_t _hc_frozen_rssi = 0;   // and the signal reading it was stuck on, dBm
 #ifdef RXHEALTH_TEST
     bool _hc_off = false, _hc_fake_frozen = false;
+    uint8_t _hc_drop_irq = 0;
 #endif
     bool _hc_heard = false, _hc_started = false, _hc_prev_ok = false;
     float _hc_freq = 0, _hc_bw = 0;
@@ -1455,6 +1481,30 @@ public:
           } else {
             _hc_nocal = 0;
           }
+          // A finished packet nobody is coming for? The chip says a packet by raising a line; if that
+          // edge is lost, or the read leaves the flag set, the line stays high, no edge follows and
+          // nothing is read again, while the chip stays in Rx with a live signal reading. Seen on a
+          // MeshTracker X1, 13 Dec 2026 (4 hours deaf, flags 00440111). RxDone set at two checks
+          // running with no interrupt acted on in between: record it, start receive again.
+          if (r->rxDoneUnread()) {
+            if (_hc_done_seen && _hc_done_served == _irq_served && !_hc_hold) {
+              _hc_done_seen = false;
+              hangRecord(now, mode);
+              _hang.flags |= 4;
+              _hc_unread++;
+              _hc_restarts++;
+#ifdef RXHEALTH_TEST
+              _hc_drop_irq = 0;
+#endif
+              logEvent('W', 0xFE);
+              idle();
+              return;
+            }
+            _hc_done_seen = true;
+            _hc_done_served = _irq_served;
+          } else {
+            _hc_done_seen = false;
+          }
           if (_hc_run < HC_FROZEN_RUN) _hc_held = false;
           if (_hc_run >= HC_FROZEN_RUN && !_hc_held) hangRecord(now, mode);
           if (_hc_run >= HC_FROZEN_RUN && _hc_hold) {
@@ -1527,7 +1577,8 @@ public:
         int n = snprintf(reply, REPLY_MAX, "> %lu s ago, heard %ld s before: mode %u pkt %u irq %08lx err %04x fifo %u",
                          (unsigned long)((millis() - h.at_ms) / 1000), (h.flags & 2) ? (long)(h.heard_before_ms / 1000) : -1L,
                          h.mode, h.pkt, (unsigned long)h.irq, h.err, h.fifo);
-        if (n < REPLY_MAX) snprintf(&reply[n], REPLY_MAX - n, "%s%s", (h.flags & 1) ? ", irq waiting" : "", _hc_held ? ", HELD" : "");
+        if (n < REPLY_MAX) snprintf(&reply[n], REPLY_MAX - n, "%s%s%s", (h.flags & 4) ? ", packet unread" : "",
+                                  (h.flags & 1) ? ", irq waiting" : "", _hc_held ? ", HELD" : "");
       } else if (part == 2) {
         int n = snprintf(reply, REPLY_MAX, "> agc %08lx gains %08lx rssi %08lx, status", (unsigned long)h.reg[0],
                          (unsigned long)h.reg[1], (unsigned long)h.reg[2]);
@@ -1612,6 +1663,7 @@ public:
                       (_hc_prod & HC_PROD_MOVED_AUTO) ? "moved" : "fixed");
       }
       if (_hc_cal_fixes && n < REPLY_MAX) n += snprintf(&reply[n], REPLY_MAX - n, " (%u uncalibrated)", (unsigned)_hc_cal_fixes);
+      if (_hc_unread && n < REPLY_MAX) n += snprintf(&reply[n], REPLY_MAX - n, " (%u unread packet)", (unsigned)_hc_unread);
       if (_hc_err && n < REPLY_MAX) n += snprintf(&reply[n], REPLY_MAX - n, ", errors %04X", (unsigned)_hc_err);
       if (_hc_hold && n < REPLY_MAX) snprintf(&reply[n], REPLY_MAX - n, _hc_held ? "; HUNG NOW, held" : "; hold on");
     }

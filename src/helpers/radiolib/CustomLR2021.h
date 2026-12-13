@@ -494,6 +494,9 @@ private:
       if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0) return false;
       return (getIrqStatus() & RADIOLIB_LR2021_IRQ_RX_DONE) != 0;
     }
+#ifdef RXHEALTH_TEST
+    void benchTakeCount() { uint16_t crc, hdr, fs; getLoRaRxStats(&_rx_seen, &crc, &hdr, &fs); }
+#endif
 
     // Has the chip lost what std_init() gave it? A chip reset (a dip in its supply, datasheet 4.2)
     // puts every register back to its default and empties PRAM, so Semtech's patch is gone. Only
