@@ -4,6 +4,9 @@
 #include "RadioLibWrappers.h"
 #include "../RecentHistory.h"
 #include "../DamagedRx.h"
+#if defined(NRF52_PLATFORM)
+#include "../KeptRam.h"
+#endif
 #if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
 #include "../ClockCal.h"
 #include <InternalFileSystem.h>
@@ -52,7 +55,8 @@ public:
   // What the radio did lately, for 'get radio.log': T sent, R heard, E heard with an error,
   // X a transmit started (arg: header byte << 8 | length; x: failed), K/k a copy link frame sent/heard,
   // S couldn't start receiving, L a listen started (arg: modem + 1), l it ended (arg: ms), C a transmit
-  // cut it short, H it was skipped for mesh traffic
+  // cut it short, H it was skipped for mesh traffic, W the health check started receive again (arg: the
+  // chip's mode; 4 = it was in Rx but hung), I it set the chip up again (arg: 1 worked, 0 failed)
   struct RadioEvent {
     uint32_t at_millis;
     char what;
@@ -169,6 +173,7 @@ public:
 
   void setParams(float freq, float bw, uint8_t sf, uint8_t cr) override {
     auto r = (CustomLR2021 *)_radio;
+    _hc_freq = freq; _hc_bw = bw; _hc_sf = sf; _hc_cr = cr;   // for the health check's set-up-again
     // LR2021 only accepts RF/modulation config commands while in STANDBY mode.
     // Re-configuring while in continuous RX gets silently rejected (-706),
     // which broke hot frequency changes over BLE.
@@ -339,7 +344,7 @@ public:
         r->rxRecount();
       }
     }
-    if (len > 0) logEvent('R', len);
+    if (len > 0) { logEvent('R', len); _hc_heard_at = millis(); _hc_heard = true; }
     else if (getPacketsRecvErrors() != errs) logEvent('E', 0);
     if (!isInRecvMode() && !was_rx) logEvent('S', 0);
     _scan_cached = false;
@@ -554,6 +559,7 @@ public:
 #if defined(CLOCK_CAL) && defined(NRF52_PLATFORM)
     ccLoop();
 #endif
+    healthTick();
     if (_link_up) return;
     if (_fsk_state != FSK_IDLE) {
       fskTick();
@@ -791,6 +797,43 @@ public:
         strcpy(&reply[n], entry);
         n += k;
       }
+      return true;
+    }
+#endif
+    if (strcmp(command, "get radio.health") == 0) {
+      formatHealth(reply);
+      return true;
+    }
+    if (strcmp(command, "get radio.health.before") == 0) {
+      formatHealthBefore(reply);
+      return true;
+    }
+#ifdef RXHEALTH_TEST
+    if (memcmp(command, "set dbg.rxkill ", 15) == 0) {   // bench: the fault the health check is for
+      const char* how = &command[15];
+      if (strcmp(how, "off") == 0 || strcmp(how, "on") == 0) {   // the check itself, to watch a fault unrepaired
+        _hc_off = how[1] == 'f';
+        strcpy(reply, "OK");
+        return true;
+      }
+      if (strcmp(how, "freeze") == 0) {   // every signal reading the same, until the check acts on it
+        _hc_fake_frozen = true;
+        strcpy(reply, "OK");
+        return true;
+      }
+      if (strcmp(how, "fifo") == 0) {   // empty the receive FIFO as a failed read does, whatever is arriving
+        ((CustomLR2021 *)_radio)->rxRecount();
+        strcpy(reply, "OK");
+        return true;
+      }
+      if (strcmp(how, "rssi") == 0) {   // the last signal reading (half dB) and how many in a row were the same
+        snprintf(reply, REPLY_MAX, "> %d x %u, G%u x %u", (int)(_hc_rssi * 2), (unsigned)_hc_run,
+                 (unsigned)_hc_gain, (unsigned)_hc_gain_run);
+        return true;
+      }
+      bool hard = strcmp(how, "reset") == 0;
+      if (!hard && strcmp(how, "standby") != 0) { strcpy(reply, "Error: standby, reset, fifo, rssi, off or on"); return true; }
+      snprintf(reply, REPLY_MAX, "OK - %d", (int)((CustomLR2021 *)_radio)->benchKill(hard));
       return true;
     }
 #endif
@@ -1204,6 +1247,270 @@ public:
                r->isScanning() ? "on" : "paused", (unsigned long)st.cads, (unsigned long)st.falses,
                (unsigned long)st.lost, (unsigned long)st.packets_main, (unsigned long)st.packets_other,
                (unsigned long)_side_heard, (unsigned long)_side_dropped, (unsigned long)_scan_restarts);
+    }
+
+    // ---- Receive health check ----
+    // Mesh receive is started once and then trusted: after a packet is read the chip is taken to be
+    // still receiving (RadioLibWrapper::recvRaw), and only a transmit or the end of a listen starts it
+    // again. If the chip drops out of receive on its own, nothing noticed: the radio heard nothing
+    // until it next sent. And if the chip is reset by a dip in its supply it loses its whole setup
+    // (datasheet 4.2), which nothing put back: a listen's end or a transmit start receive again with
+    // the mesh frequency and modulation, but without the patch, the calibration or the gain, until a
+    // reboot.
+    //
+    // So every few seconds, when the radio should be in mesh receive with nothing in hand:
+    //  - is Semtech's patch still in the chip (one register read)? Gone on two checks in a row: the
+    //    chip was reset, so set it up from scratch with the settings in use. This is asked in any
+    //    mode, since a reset chip may well be back in receive. (The status word's own reset flag is no
+    //    use: RadioLib's GetStatus after every command clears it, datasheet 6.7.1.)
+    //  - in plain receive, which mode is the chip in (the status word, datasheet table 6-38: one
+    //    6-byte read, no command)? Not receiving on two checks in a row: start receive again; if
+    //    that hasn't held by the fourth, set the chip up from scratch.
+    //  - still in receive: is the receiver alive? Seen on a NiceRF board, 12 Dec 2026: the chip said
+    //    Rx for 43 hours on a busy channel and gave no packet; its signal reading stood at exactly
+    //    -115 dBm on 40 samples in a row, where a live receiver's moves by a dB or more between any
+    //    few. Starting receive again cured it at once. So the signal is read about 7 times a second
+    //    (the chip's own reading changes only every millisecond or so: readings taken back to back
+    //    agree and prove nothing), and 60 identical readings in a row, about 9 s, mean hung: start
+    //    receive again. A live receiver never holds one value that long, least of all with a packet
+    //    arriving.
+    //    The AGC's gain step is read alongside, and its run of identical readings counted the same
+    //    way: at a hang, 'get radio.health' says what step it was on and for how many readings.
+    //    And before the restart the AGC is prodded (healthProdAgc, about 40 ms, once per hang):
+    //    forced to a manual step, does the chip take it, and does the reading move again; back to
+    //    automatic, does it move then.
+    // The scan has its own check (checkScan); a receive that can't be started (state idle) is caught
+    // here for both.
+    static const uint32_t HC_EVERY_MS = 3000;
+    static const uint8_t HC_MODE_RX = 4;
+    static const uint32_t HC_SAMPLE_MS = 150;
+    static const uint16_t HC_FROZEN_RUN = 60;
+    static const uint32_t HC_MAGIC = 0x52484332;   // "RHC2"
+    struct HealthKept {       // what the next start can still read (KeptRam.h), written at every check
+      uint32_t magic;
+      uint32_t up_s;          // how long this run had been up
+      uint32_t heard_s;       // how long before that the chip last gave a good packet (up_s: never)
+      uint32_t checks;        // checks that judged the chip (not away on a listen, a scan, a copy)
+      uint16_t restarts, reinits;
+      uint8_t mode;           // the chip's mode at the last check that asked
+      uint8_t pad[3];
+    };
+    uint32_t _hc_at = 0, _hc_heard_at = 0;
+    uint32_t _hc_checks = 0, _hc_restarts = 0, _hc_reinits = 0, _hc_reinit_fails = 0;
+    uint16_t _hc_err = 0;     // the chip's error flags when it was last found out of receive
+    uint8_t _hc_bad = 0, _hc_lost = 0, _hc_mode = 0xFF;
+    uint32_t _hc_sample_at = 0;
+    uint16_t _hc_run = 0;     // signal readings in a row that were the same
+    float _hc_rssi = 0;       // the last signal reading
+    uint32_t _hc_frozen = 0;  // restarts that were for a receiver hung in receive
+    uint8_t _hc_frozen_gain = 0;   // the AGC's gain step at the last of those, before the restart (0: unread)
+    uint16_t _hc_frozen_gain_run = 0;   // and for how many readings in a row it had been on that step
+    uint8_t _hc_gain = 0;          // the AGC's gain step at the last reading
+    uint8_t _hc_prod = 0;          // what prodding the AGC showed at the last hang: HC_PROD_* bits
+    enum { HC_PROD_TOOK = 1, HC_PROD_MOVED_MANUAL = 2, HC_PROD_MOVED_AUTO = 4 };
+    uint16_t _hc_gain_run = 0;     // readings in a row with the AGC on the same step
+    int16_t _hc_frozen_rssi = 0;   // and the signal reading it was stuck on, dBm
+#ifdef RXHEALTH_TEST
+    bool _hc_off = false, _hc_fake_frozen = false;
+#endif
+    bool _hc_heard = false, _hc_started = false, _hc_prev_ok = false;
+    float _hc_freq = 0, _hc_bw = 0;
+    uint8_t _hc_sf = 0, _hc_cr = 0;
+    HealthKept _hc_prev = { 0, 0, 0, 0, 0, 0, 0, { 0, 0, 0 } };   // the run before this one
+
+    static uint16_t hcCap(uint32_t v) { return v > 0xFFFF ? 0xFFFF : (uint16_t)v; }
+
+    void healthKeep(uint32_t now) {
+#if defined(NRF52_PLATFORM)
+      HealthKept& k = KEPT_RAM(HealthKept, RADIO_HEALTH);
+      if (!_hc_started) {
+        _hc_started = true;
+        if (k.magic == HC_MAGIC) { _hc_prev = k; _hc_prev_ok = true; }
+      }
+      k.magic = HC_MAGIC;
+      k.up_s = now / 1000;
+      k.heard_s = _hc_heard ? (now - _hc_heard_at) / 1000 : k.up_s;
+      k.checks = _hc_checks;
+      k.restarts = hcCap(_hc_restarts);
+      k.reinits = hcCap(_hc_reinits);
+      k.mode = _hc_mode;
+#else
+      (void)now;
+#endif
+    }
+
+    void healthTick() {
+      uint32_t now = millis();
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      if (now - _hc_sample_at >= HC_SAMPLE_MS) {   // the signal reading, for "hung in receive"
+        _hc_sample_at = now;
+        if (isInRecvMode() && !_link_up && _fsk_state != FSK_LISTENING && !r->isFskActive() && !r->isScanning()) {
+          float v = getCurrentRSSI();
+#ifdef RXHEALTH_TEST
+          if (_hc_fake_frozen) v = -115;
+#endif
+          if (_hc_run && v == _hc_rssi) {
+            if (_hc_run < 0xFFFF) _hc_run++;
+          } else {
+            _hc_rssi = v;
+            _hc_run = 1;
+          }
+          uint8_t g = r->agcStepNow();
+          if (_hc_gain_run && g == _hc_gain) {
+            if (_hc_gain_run < 0xFFFF) _hc_gain_run++;
+          } else {
+            _hc_gain = g;
+            _hc_gain_run = 1;
+          }
+        } else {
+          _hc_run = _hc_gain_run = 0;
+        }
+      }
+      if (now - _hc_at < HC_EVERY_MS) return;
+      _hc_at = now;
+      healthKeep(now);
+#ifdef RXHEALTH_TEST
+      if (_hc_off) return;
+#endif
+      // away on purpose (copy link, a listen) or sending: nothing to judge. A packet waiting to be read
+      // is no reason to stand aside: the chip stays in receive then, and a flag that is never
+      // cleared must not switch the check off.
+      if (_link_up || _fsk_state == FSK_LISTENING || r->isFskActive() || (!isInRecvMode() && !isIdleState())) {
+        _hc_bad = _hc_lost = 0;
+        return;
+      }
+      if (r->lostSetup()) {          // the chip was reset
+        r->chipStatus(&_hc_mode, NULL);
+        _hc_bad = 0;
+        if (++_hc_lost >= 2) {       // twice in a row: not one bad read
+          _hc_lost = 0;
+          healthReinit();
+        }
+        return;
+      }
+      _hc_lost = 0;
+      uint8_t mode = 0xFF;
+      if (isInRecvMode()) {
+        if (r->isScanning()) { _hc_bad = 0; return; }   // the chip hops between modes: checkScan() watches it
+        r->chipStatus(&mode, NULL);
+        _hc_mode = mode;
+        _hc_checks++;
+        if (mode == HC_MODE_RX) {
+          _hc_bad = 0;
+          if (_hc_run >= HC_FROZEN_RUN) {   // hung in receive
+            _hc_frozen_gain = _hc_gain;
+            _hc_frozen_gain_run = _hc_gain_run;
+            _hc_frozen_rssi = (int16_t)_hc_rssi;
+            _hc_prod = healthProdAgc(_hc_rssi);
+            _hc_run = 0;
+            _hc_restarts++;
+            _hc_frozen++;
+#ifdef RXHEALTH_TEST
+            _hc_fake_frozen = false;
+#endif
+            logEvent('W', mode);
+            idle();
+          }
+          return;
+        }
+      }                              // else idle: receive should have started on the last pass
+      if (++_hc_bad < 2) return;     // twice in a row: not one bad read, or a moment between two commands
+      _hc_err = r->chipErrors();
+      if (_hc_bad >= 4) {            // starting again didn't hold
+        _hc_bad = 0;
+        healthReinit();
+      } else {
+        _hc_restarts++;
+        logEvent('W', mode);
+        idle();   // the next recvRaw() starts receive
+      }
+    }
+
+    // The receiver is hung in receive, its reading fixed at 'stuck'. Is it the AGC? Force a manual gain
+    // step well away from the one it is on: did the chip take it (HC_PROD_TOOK), and does the
+    // reading move now (HC_PROD_MOVED_MANUAL)? Then automatic again: does it move (HC_PROD_MOVED_AUTO)?
+    // A reading that comes alive when only the gain was touched points at the AGC; one that stays
+    // fixed through both points at the receiver behind it. Receive is started again either way.
+    uint8_t healthProdAgc(float stuck) {
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      uint8_t res = 0;
+      uint8_t to = _hc_gain > 7 ? 4 : 11;
+      if (r->setGain(to) == RADIOLIB_ERR_NONE) {
+        delay(3);
+        if (r->agcStepNow() == to) res |= HC_PROD_TOOK;
+        for (int i = 0; i < 6; i++) {
+          if (getCurrentRSSI() != stuck) res |= HC_PROD_MOVED_MANUAL;
+          delay(2);
+        }
+      }
+      r->setGain(0);   // automatic
+      delay(3);
+      float first = getCurrentRSSI();
+      for (int i = 0; i < 8; i++) {
+        delay(2);
+        if (getCurrentRSSI() != first) res |= HC_PROD_MOVED_AUTO;   // alive: not one value, old or new
+      }
+      return res;
+    }
+
+    // The chip from scratch (reset, patch, calibration), then the settings that were in use
+    void healthReinit() {
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      uint8_t gain = r->rxGainLevel();
+      bool ok = r->std_init(NULL);
+      if (ok) {
+        if (_hc_sf) {
+          setParams(_hc_freq, _hc_bw, _hc_sf, _hc_cr);
+        } else {   // never set: the build's own, which std_init() just applied
+          updatePreamble(getSpreadingFactor());
+          applySideDetectorConfig();
+        }
+        if (_tx_dbm != 127) _radio->setOutputPower(_tx_dbm);
+        r->setRxBoostedGainMode(gain);
+        _hc_reinits++;
+      } else {
+        _hc_reinit_fails++;   // tried again at the next checks
+      }
+      idle();
+      logEvent('I', ok ? 1 : 0);
+    }
+
+    // eg. "> Rx, heard 12 s ago, 1 restarts, 0 setups (1 hung in Rx, last -115 dBm, gain G13 for 60 readings, AGC took/fixed/fixed)"
+    void formatHealth(char* reply) {
+      static const char* modes[] = { "sleep", "standby", "standby", "FS", "Rx", "Tx" };
+      uint32_t now = millis();
+      int n = snprintf(reply, REPLY_MAX, "> %s, ", _hc_mode < 6 ? modes[_hc_mode] : "?");
+      if (n < REPLY_MAX) {
+        n += _hc_heard ? snprintf(&reply[n], REPLY_MAX - n, "heard %lu s ago", (unsigned long)((now - _hc_heard_at) / 1000))
+                       : snprintf(&reply[n], REPLY_MAX - n, "nothing heard");
+      }
+      if (n < REPLY_MAX) {
+        n += snprintf(&reply[n], REPLY_MAX - n, ", %lu restarts, %lu setups", (unsigned long)_hc_restarts,
+                      (unsigned long)_hc_reinits);
+      }
+      if (_hc_reinit_fails && n < REPLY_MAX) n += snprintf(&reply[n], REPLY_MAX - n, " (%lu failed)", (unsigned long)_hc_reinit_fails);
+      if (_hc_frozen && n < REPLY_MAX) {
+        // AGC prodded: manual step taken or not, reading moved under it or not, moved once automatic again or not
+        n += snprintf(&reply[n], REPLY_MAX - n, " (%lu hung in Rx, last %d dBm, gain G%u for %u readings, AGC %s/%s/%s)",
+                      (unsigned long)_hc_frozen, (int)_hc_frozen_rssi, (unsigned)_hc_frozen_gain, (unsigned)_hc_frozen_gain_run,
+                      (_hc_prod & HC_PROD_TOOK) ? "took" : "refused", (_hc_prod & HC_PROD_MOVED_MANUAL) ? "moved" : "fixed",
+                      (_hc_prod & HC_PROD_MOVED_AUTO) ? "moved" : "fixed");
+      }
+      if (_hc_err && n < REPLY_MAX) snprintf(&reply[n], REPLY_MAX - n, ", errors %04X", (unsigned)_hc_err);
+    }
+
+    // The run before this one, as it stood at its last check (nRF52: kept through the restart)
+    // eg. "> up 18034 s, heard 14980 s before the end, Rx, 6011 checks, 0 restarts, 0 setups"
+    void formatHealthBefore(char* reply) {
+      static const char* modes[] = { "sleep", "standby", "standby", "FS", "Rx", "Tx" };
+      if (!_hc_prev_ok) {
+        strcpy(reply, "> nothing kept from the run before");
+        return;
+      }
+      snprintf(reply, REPLY_MAX, "> up %lu s, heard %lu s before the end, %s, %lu checks, %u restarts, %u setups",
+               (unsigned long)_hc_prev.up_s, (unsigned long)_hc_prev.heard_s,
+               _hc_prev.mode < 6 ? modes[_hc_prev.mode] : "?", (unsigned long)_hc_prev.checks,
+               (unsigned)_hc_prev.restarts, (unsigned)_hc_prev.reinits);
     }
 
     int _last_gain_step = -1;

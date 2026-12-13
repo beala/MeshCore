@@ -27,6 +27,7 @@ protected:
   int _dmg_sz = 0, _dmg_len = 0;
   float _dmg_snr = 0, _dmg_rssi = 0;
   uint32_t _last_rx_sum = 0;     // of the last packet read, good or not
+  int8_t _tx_dbm = 127;          // the last setTxPower(); 127: never set (the build's default applies)
 
   void idle();
   void startRecv();

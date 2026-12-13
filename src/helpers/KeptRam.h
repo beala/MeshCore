@@ -34,7 +34,8 @@ namespace keptram {
          CRASH_AT = 32,      CRASH_ROOM = 64,
          REBOOT_TS_AT = 96,  REBOOT_TS_ROOM = 32,
          FLASH_WEAR_AT = 128, FLASH_WEAR_ROOM = 384,
-         FS_SWITCH_AT = 512, FS_SWITCH_ROOM = 16 };   // ends at 528: the rest is the gap
+         FS_SWITCH_AT = 512, FS_SWITCH_ROOM = 16,
+         RADIO_HEALTH_AT = 528, RADIO_HEALTH_ROOM = 24 };   // ends at 552: the rest is the gap
 
   inline char* base() { return (char*)((uintptr_t)__HeapLimit - KEPT_RAM_SIZE); }
 }

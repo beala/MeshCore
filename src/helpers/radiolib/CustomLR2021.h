@@ -458,6 +458,29 @@ private:
     }
 
     bool getRxBoostedGainMode() const { return (isHighFreqPath() ? _rx_gain_hf : _rx_gain_lf) != 0; }
+    uint8_t rxGainLevel() const { return isHighFreqPath() ? _rx_gain_hf : _rx_gain_lf; }
+
+    // The gain step the AGC is on right now, 1..13 (0 if it couldn't be read): register 0xF30154 bits
+    // 23:20. Not in the datasheet; found and checked on hardware in lr2021-re (UNDOCUMENTED.md). The
+    // step in GetLoraPacketStatus is this one, latched when a packet arrives.
+    uint8_t agcStepNow() {
+      uint32_t v = 0;
+      return readRegMem32(0x00F30154UL, &v, 1) == RADIOLIB_ERR_NONE ? (uint8_t)((v >> 20) & 0x0F) : 0;
+    }
+
+    // Has the chip lost what std_init() gave it? A chip reset (a dip in its supply, datasheet 4.2)
+    // puts every register back to its default and empties PRAM, so Semtech's patch is gone. Only
+    // answerable while that patch is what was loaded (not the scanner). One register read.
+    bool lostSetup() {
+      if (_scan_blob || _pram_status != RADIOLIB_ERR_NONE) return false;
+      bool loaded = true;
+      return checkPramLoaded(&loaded) == RADIOLIB_ERR_NONE && !loaded;
+    }
+#ifdef RXHEALTH_TEST
+    // Bench only: take the chip out of receive behind the firmware's back, by a plain standby or by
+    // its reset pin (which also loses its whole setup), as a fault would
+    int16_t benchKill(bool hard) { return hard ? LR2021::reset() : LR2021::standby(); }
+#endif
 
     int16_t startReceive() override {
       _rx_valid = false;

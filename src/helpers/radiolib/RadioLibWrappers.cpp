@@ -52,6 +52,7 @@ void RadioLibWrapper::setTxPower(int8_t dbm) {
   idle();
 #endif
   _radio->setOutputPower(dbm);
+  _tx_dbm = dbm;
 }
 
 void RadioLibWrapper::idle() {
