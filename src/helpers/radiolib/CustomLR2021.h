@@ -498,6 +498,10 @@ private:
       return pin != RADIOLIB_NC && this->mod->hal->digitalRead(pin) == this->mod->hal->GpioLevelHigh;
     }
     bool rxDoneUnread() {
+#ifdef RX_STOCK_READ
+      if (_scan_running || _fsk_active || _link_mode != 0) return false;
+      return (getIrqStatus() & RADIOLIB_LR2021_IRQ_RX_DONE) != 0;
+#endif
       if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0) return false;
       return (getIrqStatus() & RADIOLIB_LR2021_IRQ_RX_DONE) != 0;
     }
@@ -526,6 +530,7 @@ private:
       if (_scan_loaded && _scan_extra_n > 0) return scanStart();
       // include the PREAMBLE_DETECTED irq bit in reported flags
       int16_t st = LR2021::startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, RADIOLIB_IRQ_RX_DEFAULT_FLAGS | (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED), RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+#ifndef RX_STOCK_READ   // bench comparison: with it, receive starts and packets are read as upstream MeshCore does (RadioLib's own read)
       if (st == RADIOLIB_ERR_NONE) {
         // Every receive starts with an empty FIFO and a fresh packet count: nothing a transmit, a
         // listen or an earlier receive left behind may sit in front of the next packet.
@@ -534,6 +539,7 @@ private:
                     && clearFifoIrqFlags(0x3F, 0) == RADIOLIB_ERR_NONE
                     && getLoRaRxStats(&_rx_seen, &crc, &hdr, &fs) == RADIOLIB_ERR_NONE;
       }
+#endif
       return st;
     }
 

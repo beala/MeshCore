@@ -1513,7 +1513,7 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
   // what the driver doesn't know falls through to the commands below
   if ((strncmp(command, "get radio.", 10) == 0 || strncmp(command, "set radio.health ", 17) == 0
 #ifdef RXHEALTH_TEST
-       || strncmp(command, "set dbg.rxkill ", 15) == 0
+       || strncmp(command, "set dbg.", 8) == 0 || strncmp(command, "get dbg.", 8) == 0
 #endif
       ) && _radio->handleCommand(command, sender_timestamp, reply)) {
     return;

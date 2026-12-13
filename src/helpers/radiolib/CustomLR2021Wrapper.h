@@ -289,6 +289,9 @@ public:
 
   int recvRaw(uint8_t* bytes, int sz) override {
     CustomLR2021* r = (CustomLR2021 *)_radio;
+#ifdef RXHEALTH_TEST
+    txPairTick();
+#endif
     if (_link_up) return 0;   // the radio is on the clone link
     if (_fsk_state != FSK_IDLE) {   // the radio is away (or about to go) on an FSK listen
       fskTick();
@@ -349,6 +352,7 @@ public:
     if (_hc_drop_irq && had_irq && was_rx && !r->isScanning()) {
       clearIrqPending();
       if (_hc_drop_irq == 1) return 0;
+      if (_hc_drop_irq == 3) { _hc_drop_irq = 0; return 0; }   // one interrupt only
       r->benchTakeCount();
       empty_read = true;
       _hc_drop_irq = 0;
@@ -370,7 +374,9 @@ public:
         // seen after a chip reset, which zeroes the chip's count. Take the chip's count as it is.
         r->rxRecount();
       }
-    } else if (had_irq && was_rx && isInRecvMode() && len <= 0 && getPacketsRecvErrors() == errs && r->rxDoneUnread()) {
+    }
+#ifndef RX_STOCK_READ
+    else if (had_irq && was_rx && isInRecvMode() && len <= 0 && getPacketsRecvErrors() == errs && r->rxDoneUnread()) {
       // The interrupt brought nothing to read (no length) and the chip's count says nothing new, yet
       // its RxDone flag is still set. Nothing would ever clear it: the interrupt line stays high, no
       // edge comes again and the radio is deaf until receive is restarted (a MeshTracker X1, 13 Dec
@@ -379,6 +385,7 @@ public:
       _rx_unread_cleared++;
       logEvent('Z', 0);
     }
+#endif
     if (len > 0) { logEvent('R', len); _hc_heard_at = millis(); _hc_heard = true; }
     else if (getPacketsRecvErrors() != errs) logEvent('E', 0);
     if (!isInRecvMode() && !was_rx) logEvent('S', 0);
@@ -855,6 +862,32 @@ public:
       return true;
     }
 #ifdef RXHEALTH_TEST
+    if (memcmp(command, "set dbg.txpair ", 15) == 0) {   // pairs lenA lenB gap0_us gap1_us period_ms [off_every]; 0 stops
+      long v[7] = { 0, 122, 30, 0, 0, 1500, 0 };
+      const char* p = &command[15];
+      for (int i = 0; i < 7 && *p; i++) {
+        char* end;
+        v[i] = strtol(p, &end, 10);
+        if (end == p) break;
+        p = end;
+      }
+      if (v[0] <= 0) { _tb.on = false; strcpy(reply, "> stopped"); return true; }
+      if (!txPairFreqOk()) {
+        snprintf(reply, REPLY_MAX, "> REFUSED: the chip is on %.4f MHz, the bench sender works only on %.1f", (double)((CustomLR2021 *)_radio)->getFreqMHz(), (double)TXPAIR_MHZ);
+        return true;
+      }
+      if (v[1] < 4 || v[1] > 200 || v[2] < 0 || v[2] > 200 || v[5] < 200) { strcpy(reply, "> bad values"); return true; }
+      _tb.n = (uint16_t)v[0]; _tb.len_a = (uint8_t)v[1]; _tb.len_b = (uint8_t)v[2];
+      _tb.gap0_us = v[3]; _tb.gap1_us = v[4]; _tb.period_ms = (uint32_t)v[5]; _tb.off_every = (uint8_t)v[6];
+      _tb.sent = _tb.fail = 0; _tb.next_at = millis() + 500; _tb.on = true;
+      snprintf(reply, REPLY_MAX, "> %u pairs on %.4f MHz", (unsigned)_tb.n, (double)((CustomLR2021 *)_radio)->getFreqMHz());
+      return true;
+    }
+    if (strcmp(command, "get dbg.txpair") == 0) {
+      snprintf(reply, REPLY_MAX, "> %s: %u of %u pairs sent, %u failed, chip on %.4f MHz", _tb.on ? "sending" : "idle",
+               (unsigned)_tb.sent, (unsigned)_tb.n, (unsigned)_tb.fail, (double)((CustomLR2021 *)_radio)->getFreqMHz());
+      return true;
+    }
     if (memcmp(command, "set dbg.rxkill ", 15) == 0) {   // bench: the fault the health check is for
       const char* how = &command[15];
       if (strcmp(how, "off") == 0 || strcmp(how, "on") == 0) {   // the check itself, to watch a fault unrepaired
@@ -870,8 +903,8 @@ public:
         snprintf(reply, REPLY_MAX, "> %04X", (unsigned)((CustomLR2021 *)_radio)->chipErrors());
         return true;
       }
-      if (strcmp(how, "irq") == 0 || strcmp(how, "irq0") == 0) {   // lose the next packet's interrupt (see recvRaw)
-        _hc_drop_irq = how[3] ? 2 : 1;
+      if (strcmp(how, "irq") == 0 || strcmp(how, "irq0") == 0 || strcmp(how, "irq1") == 0) {   // see recvRaw
+        _hc_drop_irq = how[3] == '1' ? 3 : how[3] ? 2 : 1;
         strcpy(reply, how[3] ? "> the next read will find nothing" : "> interrupts dropped until receive is restarted");
         return true;
       }
@@ -898,8 +931,14 @@ public:
 #endif
     if (strcmp(command, "get radio.fifo") == 0) {   // see CustomLR2021::readData
       CustomLR2021* r = (CustomLR2021 *)_radio;
-      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %u unread flags cleared, %lu found by line level", (unsigned long)r->rxKept(),
-               (unsigned long)r->rxResyncs(), (unsigned)_rx_unread_cleared, (unsigned long)_irq_by_level);
+      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %u unread flags cleared, %lu found by line level%s", (unsigned long)r->rxKept(),
+               (unsigned long)r->rxResyncs(), (unsigned)_rx_unread_cleared, (unsigned long)_irq_by_level,
+#ifdef RX_STOCK_READ
+               " (STOCK READ build)"
+#else
+               ""
+#endif
+               );
       return true;
     }
     if (strcmp(command, "get radio.log") == 0) {   // newest first, ms before now
@@ -923,9 +962,10 @@ public:
       int32_t hold = (int32_t)(_fsk_hold_until - millis());
       float rssi = 0;
       ((CustomLR2021 *)_radio)->getRssiInst(&rssi);
-      sprintf(reply, "> chip %s, packet type %u, irq %08lx, %d dBm; wrapper %s%s, listen %u, hold %ld ms",
-              modes[mode & 7], pkt, (unsigned long)irq, (int)rssi, isInRecvMode() ? "rx" : "not rx", isIrqPending() ? " +irq" : "",
-              _fsk_state, (long)(hold > 0 ? hold : 0));
+      // the frequency is the one last given to the chip, not the saved setting ('get radio')
+      snprintf(reply, REPLY_MAX, "> chip %s, %.4f MHz, packet type %u, irq %08lx, %d dBm; wrapper %s%s, listen %u, hold %ld ms",
+               modes[mode & 7], (double)((CustomLR2021 *)_radio)->getFreqMHz(), pkt, (unsigned long)irq, (int)rssi,
+               isInRecvMode() ? "rx" : "not rx", isIrqPending() ? " +irq" : "", _fsk_state, (long)(hold > 0 ? hold : 0));
       return true;
     }
     if (strcmp(command, "get radio.counts") == 0) {
@@ -1392,6 +1432,39 @@ public:
     int16_t _hc_frozen_rssi = 0;   // and the signal reading it was stuck on, dBm
 #ifdef RXHEALTH_TEST
     bool _hc_off = false, _hc_fake_frozen = false;
+    // Bench sender ('set dbg.txpair'): pairs of raw LoRa packets, B a set gap behind A, the gap swept
+    // from one value to another over the run. Only on the bench frequency: it refuses anywhere else.
+    static constexpr float TXPAIR_MHZ = 908.0f;
+    struct { bool on; uint16_t n, sent, fail; uint8_t len_a, len_b, off_every; int32_t gap0_us, gap1_us; uint32_t period_ms, next_at; } _tb = {};
+    bool txPairFreqOk() { return fabsf(((CustomLR2021 *)_radio)->getFreqMHz() - TXPAIR_MHZ) < 0.05f; }
+    void txPairTick() {
+      if (!_tb.on || (int32_t)(millis() - _tb.next_at) < 0) return;
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      if (!txPairFreqOk() || _link_up || _fsk_state != FSK_IDLE || r->isScanning() || !(isInRecvMode() || isIdleState())) {
+        _tb.on = false;   // not on the bench frequency (or busy): nothing is sent
+        return;
+      }
+      uint8_t buf[200];
+      for (unsigned i = 0; i < sizeof(buf); i++) buf[i] = (uint8_t)(i * 37 + _tb.sent);
+      buf[0] = 0xFF;   // payload version 3: the mesh drops it unread
+      buf[2] = (uint8_t)(_tb.sent >> 8); buf[3] = (uint8_t)_tb.sent;
+      int32_t gap = _tb.gap0_us;
+      if (_tb.n > 1) gap += (int32_t)(((int64_t)(_tb.gap1_us - _tb.gap0_us) * _tb.sent) / (_tb.n - 1));
+      bool off = _tb.off_every && (_tb.sent % _tb.off_every) == 0;   // A sent 18 kHz off: fails its CRC at the receiver
+      _board->onBeforeTransmit();
+      if (off) r->setFrequency(TXPAIR_MHZ + 0.018f);
+      buf[1] = 'A';
+      int16_t a = r->transmit(buf, _tb.len_a);
+      if (off) r->setFrequency(TXPAIR_MHZ);
+      if (gap > 0) { delay(gap / 1000); delayMicroseconds(gap % 1000); }
+      buf[1] = 'B';
+      int16_t b = _tb.len_b ? r->transmit(buf, _tb.len_b) : 0;
+      _board->onAfterTransmit();
+      if (a != RADIOLIB_ERR_NONE || b != RADIOLIB_ERR_NONE) _tb.fail++;
+      if (++_tb.sent >= _tb.n) _tb.on = false;
+      _tb.next_at = millis() + _tb.period_ms;
+      idle();   // the next recvRaw() starts receive
+    }
     uint8_t _hc_drop_irq = 0;
 #endif
     bool _hc_heard = false, _hc_started = false, _hc_prev_ok = false;
