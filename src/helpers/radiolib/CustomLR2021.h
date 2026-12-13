@@ -488,6 +488,12 @@ private:
       SPIcommand(RADIOLIB_LR2021_CMD_GET_LORA_PACKET_STATUS, false, ps, 10);
     }
     uint16_t rxSeen() const { return _rx_seen; }
+    // In mesh receive: does the chip hold a finished packet (RxDone still set)? Between the interrupt
+    // and its read that is normal; for longer, nothing is coming to read it (see the wrapper).
+    bool rxDoneUnread() {
+      if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0) return false;
+      return (getIrqStatus() & RADIOLIB_LR2021_IRQ_RX_DONE) != 0;
+    }
 
     // Has the chip lost what std_init() gave it? A chip reset (a dip in its supply, datasheet 4.2)
     // puts every register back to its default and empties PRAM, so Semtech's patch is gone. Only

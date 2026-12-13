@@ -343,6 +343,14 @@ public:
         // seen after a chip reset, which zeroes the chip's count. Take the chip's count as it is.
         r->rxRecount();
       }
+    } else if (had_irq && was_rx && isInRecvMode() && len <= 0 && getPacketsRecvErrors() == errs && r->rxDoneUnread()) {
+      // The interrupt brought nothing to read (no length) and the chip's count says nothing new, yet
+      // its RxDone flag is still set. Nothing would ever clear it: the interrupt line stays high, no
+      // edge comes again and the radio is deaf until receive is restarted (a MeshTracker X1, 13 Dec
+      // 2026: 4 hours, flags 00440111, cured by a transmit). Empty the FIFO and clear the flags.
+      r->rxRecount();
+      _rx_unread_cleared++;
+      logEvent('Z', 0);
     }
     if (len > 0) { logEvent('R', len); _hc_heard_at = millis(); _hc_heard = true; }
     else if (getPacketsRecvErrors() != errs) logEvent('E', 0);
@@ -858,7 +866,8 @@ public:
 #endif
     if (strcmp(command, "get radio.fifo") == 0) {   // see CustomLR2021::readData
       CustomLR2021* r = (CustomLR2021 *)_radio;
-      sprintf(reply, "> %lu kept, %lu emptied", (unsigned long)r->rxKept(), (unsigned long)r->rxResyncs());
+      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %u unread flags cleared", (unsigned long)r->rxKept(),
+               (unsigned long)r->rxResyncs(), (unsigned)_rx_unread_cleared);
       return true;
     }
     if (strcmp(command, "get radio.log") == 0) {   // newest first, ms before now
@@ -1319,6 +1328,7 @@ public:
     uint32_t _hc_at = 0, _hc_heard_at = 0;
     uint32_t _hc_checks = 0, _hc_restarts = 0, _hc_reinits = 0, _hc_reinit_fails = 0;
     uint8_t _hc_nocal = 0, _hc_cal_fixes = 0;
+    uint16_t _rx_unread_cleared = 0; // times a read found nothing and RxDone was still set (see recvRaw)
     uint16_t _hc_err = 0;     // the chip's error flags when it was last found out of receive
     uint8_t _hc_bad = 0, _hc_lost = 0, _hc_mode = 0xFF;
     uint32_t _hc_sample_at = 0;
