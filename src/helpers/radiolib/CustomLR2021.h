@@ -78,7 +78,14 @@ private:
   // the last packet's length. readData() uses the chip's count of finished packets to tell these apart.
   bool _rx_valid = false;       // _rx_seen is the chip's packet count as of the last read or receive start
   uint16_t _rx_seen = 0;
-  uint8_t _rx_kind = 3;          // how the last read went (rxKind)
+  uint16_t _crc_seen = 0, _hdr_seen = 0;   // the chip's counts of failed CRCs and bad headers, taken with _rx_seen
+  // Two packets finished before a read: the chip gives only the second one's length, but when the FIFO
+  // holds just those two, the first is whatever lies in front of the second (see getPacketLength).
+  size_t _rx_front = 0;          // length of that first packet, worked out for the read that follows; 0: none
+  uint16_t _rx_front_rx = 0, _rx_front_level = 0;   // the chip's count and FIFO level it was worked out from
+  uint32_t _rx_split = 0;        // first packets read that way
+  uint8_t _rx_kind = 3;
+  uint32_t rxBlockWaitMs() const;
   uint16_t _rx_ahead = 0;        // bytes of the next packet already in the FIFO at the last read: it can't turn out shorter
   uint32_t _rx_retakes = 0;      // times a packet finished while the FIFO's state was being read, and it was read again
   int16_t rxSnapshot(uint16_t* rx, uint16_t* crc, uint16_t* hdr, uint16_t* level, uint8_t* rf, size_t* plen);
@@ -510,7 +517,7 @@ private:
       return (getIrqStatus() & RADIOLIB_LR2021_IRQ_RX_DONE) != 0;
     }
 #ifdef RXHEALTH_TEST
-    void benchTakeCount() { uint16_t crc, hdr, fs; getLoRaRxStats(&_rx_seen, &crc, &hdr, &fs); }
+    void benchTakeCount() { getLoRaRxStats(&_rx_seen, &_crc_seen, &_hdr_seen, NULL); }
 #endif
 
     // Has the chip lost what std_init() gave it? A chip reset (a dip in its supply, datasheet 4.2)
@@ -542,7 +549,7 @@ private:
         _rx_valid = clearRxFifo() == RADIOLIB_ERR_NONE
                     && clearFifoIrqFlags(0x3F, 0) == RADIOLIB_ERR_NONE
                     && getLoRaRxStats(&_rx_seen, &crc, &hdr, &fs) == RADIOLIB_ERR_NONE;
-        _rx_ahead = 0;
+        _crc_seen = crc; _hdr_seen = hdr; _rx_front = 0; _rx_ahead = 0;
       }
 #endif
       return st;
@@ -557,8 +564,12 @@ private:
     void rxRecount() { rxResync(); }
     uint32_t rxResyncs() const { return _rx_resyncs; }
     uint32_t rxKept() const { return _rx_kept; }
+    uint32_t rxSplit() const { return _rx_split; }
     uint32_t rxRetakes() const { return _rx_retakes; }
-    uint8_t rxKind() const { return _rx_kind; }   // how the last read went: 0 one packet alone, 1 with the next arriving behind it, 3 RadioLib's own read
+    uint8_t rxKind() const { return _rx_kind; }   // how the last read went: 0 one packet alone, 1 with the next arriving behind it, 2 the first of two, 3 RadioLib's own read
+    // The length of the packet the next readData() will return: the last finished packet's, or, when
+    // two have finished and both can be told apart, the first one's.
+    size_t getPacketLength(bool update = true) override;
 
     // isReceiving() follows one packet through the IRQ flags; when the flags are cleared (a new
     // receive or transmit, a packet read, the end of a listen), that packet is over. Without this, a

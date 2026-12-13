@@ -824,7 +824,7 @@ public:
                (unsigned long)_tv_bad, (unsigned long)_tv_other, (unsigned long)((CustomLR2021 *)_radio)->rxRetakes());
       return true;
     }
-    if (strcmp(command, "get dbg.bad") == 0) {   // not whole, by read: alone/kept/-/RadioLib's; then the newest: len kind bytes
+    if (strcmp(command, "get dbg.bad") == 0) {   // not whole, by read: alone/kept/first-of-two/RadioLib's; then the newest: len kind bytes
       int n = snprintf(reply, REPLY_MAX, "> %u/%u/%u/%u;", _tv_kind[0], _tv_kind[1], _tv_kind[2], _tv_kind[3]);
       for (int i = 0; i < _tv_badlog.count() && n < REPLY_MAX - 22; i++) {
         const BadNote& e = _tv_badlog.get(i);
@@ -957,8 +957,8 @@ public:
 #endif
     if (strcmp(command, "get radio.fifo") == 0) {   // see CustomLR2021::readData
       CustomLR2021* r = (CustomLR2021 *)_radio;
-      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %u unread flags cleared, %lu found by line level%s", (unsigned long)r->rxKept(),
-               (unsigned long)r->rxResyncs(), (unsigned)_rx_unread_cleared, (unsigned long)_irq_by_level,
+      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %u unread flags cleared, %lu found by line level, %lu split%s", (unsigned long)r->rxKept(),
+               (unsigned long)r->rxResyncs(), (unsigned)_rx_unread_cleared, (unsigned long)_irq_by_level, (unsigned long)r->rxSplit(),
 #ifdef RX_STOCK_READ
                " (STOCK READ build)"
 #else

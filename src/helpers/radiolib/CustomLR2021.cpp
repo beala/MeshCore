@@ -198,8 +198,9 @@ void CustomLR2021::rxResync() {
   clearRxFifo();
   clearFifoIrqFlags(0x3F, 0);
   clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
-  uint16_t crc, hdr, fs;
-  _rx_valid = getLoRaRxStats(&_rx_seen, &crc, &hdr, &fs) == RADIOLIB_ERR_NONE;
+  uint16_t fs;
+  _rx_valid = getLoRaRxStats(&_rx_seen, &_crc_seen, &_hdr_seen, &fs) == RADIOLIB_ERR_NONE;
+  _rx_front = 0;
   _rx_ahead = 0;
 }
 
@@ -227,6 +228,55 @@ int16_t CustomLR2021::rxSnapshot(uint16_t* rx, uint16_t* crc, uint16_t* hdr, uin
   return RADIOLIB_ERR_UNKNOWN;   // packets finishing faster than they can be counted: not believable
 }
 
+// Payload bytes reach the FIFO a block of symbols at a time (4 + the coding rate's extra symbols).
+// Two blocks, in ms: a FIFO level that hasn't moved for that long has no payload arriving behind
+// it. 0: don't wait (long-interleaved coding, or too slow a setting to hold the main loop for).
+uint32_t CustomLR2021::rxBlockWaitMs() const {
+  if (this->codingRate < RADIOLIB_LR2021_LORA_CR_4_5 || this->codingRate > RADIOLIB_LR2021_LORA_CR_4_8) return 0;
+  if (this->bandwidthKhz < 1.0f || this->spreadingFactor < 5 || this->spreadingFactor > 12) return 0;
+  float block_ms = (4.0f + (float)this->codingRate) * (float)(1UL << this->spreadingFactor) / this->bandwidthKhz;
+  uint32_t wait = (uint32_t)(2.0f * block_ms) + 2;
+  return wait <= 60 ? wait : 0;
+}
+
+size_t CustomLR2021::getPacketLength(bool update) {
+  size_t last = LR2021::getPacketLength(update);
+  _rx_front = 0;
+#ifndef RX_NO_SPLIT
+  if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0 || last == 0) return last;
+  // Two packets finished since the last read? The chip gives the second one's length only. If the
+  // FIFO holds those two and nothing more, the first is what lies in front of the second. That is
+  // safe to rely on only when:
+  //  - neither failed its CRC and no header failed (the chip's counts haven't moved): a failed one
+  //    can't be told from a good one here, and a bad header's bytes may be in the FIFO too;
+  //  - the FIFO never overflowed;
+  //  - nothing is arriving behind them: the FIFO level and the packet count stand still for two
+  //    blocks of symbols. A third packet still in its preamble or header has no bytes in yet, and
+  //    its bytes will land behind the second packet, where the next read expects them.
+  uint16_t rx = 0, crc = 0, hdr = 0, level = 0;
+  uint8_t rf = 0;
+  size_t second = 0;
+  if (rxSnapshot(&rx, &crc, &hdr, &level, &rf, &second) != RADIOLIB_ERR_NONE || (uint16_t)(rx - _rx_seen) != 2) return last;
+  if (crc != _crc_seen || hdr != _hdr_seen) return second;
+  if ((rf & (0x10 | 0x20)) || second == 0 || level <= second) return second;
+  uint32_t wait = rxBlockWaitMs();
+  if (wait == 0) return second;
+  this->mod->hal->delay(wait);
+  uint16_t rx2 = 0, crc2 = 0, hdr2 = 0, level2 = 0;
+  uint8_t rf2 = 0;
+  size_t second2 = 0;
+  if (rxSnapshot(&rx2, &crc2, &hdr2, &level2, &rf2, &second2) != RADIOLIB_ERR_NONE) return second;
+  if (rx2 != rx || level2 != level || second2 != second || hdr2 != hdr || (rf2 & (0x10 | 0x20))) return second2;
+  last = second;
+  _rx_front = level - last;
+  _rx_front_rx = rx;
+  _rx_front_level = level;
+  return _rx_front;
+#else
+  return last;
+#endif
+}
+
 int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
   // RadioLib's read takes the LAST packet's length from the FRONT of the FIFO, then empties the FIFO
   // and clears every flag. That is right only when the FIFO holds exactly one finished packet.
@@ -249,10 +299,36 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
   }
   uint16_t done = (uint16_t)(rx - _rx_seen);   // packets finished since the last read (the count wraps)
 
+  // Two finished, and getPacketLength() found the first one's length: read it and leave the second,
+  // which the next read takes as the one packet at the front. Only if nothing moved since.
+  size_t front = _rx_front;
+  _rx_front = 0;
+  if (front != 0 && done == 2 && rx == _rx_front_rx && level == _rx_front_level && !(rf & (0x10 | 0x20))
+      && (len == 0 || len == front)) {
+    size_t take = (len != 0 && len < front) ? len : front;
+    st = readRadioRxFifo(data, take);
+    size_t rest = front - take;
+    while (st == RADIOLIB_ERR_NONE && rest > 0) {
+      uint8_t drop[16];
+      size_t k = rest < sizeof(drop) ? rest : sizeof(drop);
+      st = readRadioRxFifo(drop, k);
+      rest -= k;
+    }
+    if (st != RADIOLIB_ERR_NONE) {
+      rxResync();
+      return st;
+    }
+    _rx_seen = (uint16_t)(rx - 1);   // the second is still to be read: rxPacketWaiting() says so
+    _rx_ahead = (uint16_t)(level - front);   // all of the second packet
+    _rx_split++;
+    _rx_kind = 2;
+    return clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
+  }
+
   // Exactly one packet finished, all of it is there, and nothing was ever pushed out of a full FIFO:
   // it is the one at the front. Bytes behind it belong to a packet still arriving.
   // Two or more finished: only the last one's length is known, so the first can't be cut out.
-  // The caller took its length from the chip a moment ago: if that is no longer the front
+  // The caller took its length from getPacketLength() a moment ago: if that is no longer the front
   // packet's, something finished in between. And the packet that was arriving at the last read can't
   // be shorter than the bytes it had already put in: if it is, the FIFO's front isn't a packet's start.
   if (done != 1 || plen == 0 || level < plen || (rf & (0x10 | 0x20))   // 0x10 overflow, 0x20 underflow
@@ -275,6 +351,8 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
     return st;
   }
   _rx_seen = rx;
+  _crc_seen = crc;
+  _hdr_seen = hdr;
   _rx_ahead = (uint16_t)(level - plen);
 
   _rx_kind = level == plen ? 0 : 1;
