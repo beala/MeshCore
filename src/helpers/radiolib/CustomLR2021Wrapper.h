@@ -323,7 +323,7 @@ public:
       _ft_holding = false;
       fn.held = (uint16_t)(millis() - _ft_irq_at);
       r->getRxFifoLevel(&fn.lvl_before);
-      fn.plen = (uint16_t)r->getPacketLength();
+      fn.plen = (uint16_t)r->LR2021::getPacketLength();
       fn.irq = r->getIrqStatus();
       uint16_t fs = 0;
       r->getLoRaRxStats(&fn.rx, &fn.crc, &fn.hdr, &fs);
@@ -384,6 +384,19 @@ public:
       r->rxRecount();
       _rx_unread_cleared++;
       logEvent('Z', 0);
+    }
+#endif
+#ifdef RXFIFO_TEST
+    // Bench packets ('set dbg.txpair' on the sender) say what they are: A or B, their number, their
+    // length, then bytes that follow from those. Is this exactly one of them?
+    if (len >= 5 && bytes[0] == 0xFF && (bytes[1] == 'A' || bytes[1] == 'B')) {
+      bool good = bytes[4] == (uint8_t)len;
+      for (int i = 5; i < len && good; i++) good = bytes[i] == (uint8_t)(i * 37 + bytes[3]);
+      if (!good) _tv_bad++; else if (bytes[1] == 'A') _tv_a++; else _tv_b++;
+      if (!good) noteBad(bytes, len, r->rxKind());
+    } else if (len > 0) {
+      _tv_other++;
+      noteBad(bytes, len, r->rxKind());
     }
 #endif
     if (len > 0) { logEvent('R', len); _hc_heard_at = millis(); _hc_heard = true; }
@@ -804,6 +817,19 @@ public:
     if (memcmp(command, "set dbg.rxhold ", 15) == 0) {   // ms to leave each finished packet unread
       _ft_hold_ms = (uint32_t)atoi(&command[15]);
       sprintf(reply, "OK - %lu", (unsigned long)_ft_hold_ms);
+      return true;
+    }
+    if (strcmp(command, "get dbg.verify") == 0) {
+      snprintf(reply, REPLY_MAX, "> whole A %lu, whole B %lu, mangled %lu, other %lu, retakes %lu", (unsigned long)_tv_a, (unsigned long)_tv_b,
+               (unsigned long)_tv_bad, (unsigned long)_tv_other, (unsigned long)((CustomLR2021 *)_radio)->rxRetakes());
+      return true;
+    }
+    if (strcmp(command, "get dbg.bad") == 0) {   // not whole, by read: alone/kept/-/RadioLib's; then the newest: len kind bytes
+      int n = snprintf(reply, REPLY_MAX, "> %u/%u/%u/%u;", _tv_kind[0], _tv_kind[1], _tv_kind[2], _tv_kind[3]);
+      for (int i = 0; i < _tv_badlog.count() && n < REPLY_MAX - 22; i++) {
+        const BadNote& e = _tv_badlog.get(i);
+        n += snprintf(&reply[n], REPLY_MAX - n, " %u k%u %02x%02x%02x%02x%02x%02x", e.len, e.kind, e.b[0], e.b[1], e.b[2], e.b[3], e.b[4], e.b[5]);
+      }
       return true;
     }
     if (strcmp(command, "get dbg.fifon") == 0) {   // reads, and reads where the level wasn't the packet's length
@@ -1447,17 +1473,17 @@ public:
       uint8_t buf[200];
       for (unsigned i = 0; i < sizeof(buf); i++) buf[i] = (uint8_t)(i * 37 + _tb.sent);
       buf[0] = 0xFF;   // payload version 3: the mesh drops it unread
-      buf[2] = (uint8_t)(_tb.sent >> 8); buf[3] = (uint8_t)_tb.sent;
+      buf[2] = (uint8_t)(_tb.sent >> 8); buf[3] = (uint8_t)_tb.sent;   // buf[4]: the packet's length, set below
       int32_t gap = _tb.gap0_us;
       if (_tb.n > 1) gap += (int32_t)(((int64_t)(_tb.gap1_us - _tb.gap0_us) * _tb.sent) / (_tb.n - 1));
       bool off = _tb.off_every && (_tb.sent % _tb.off_every) == 0;   // A sent 18 kHz off: fails its CRC at the receiver
       _board->onBeforeTransmit();
       if (off) r->setFrequency(TXPAIR_MHZ + 0.018f);
-      buf[1] = 'A';
+      buf[1] = 'A'; buf[4] = _tb.len_a;
       int16_t a = r->transmit(buf, _tb.len_a);
       if (off) r->setFrequency(TXPAIR_MHZ);
       if (gap > 0) { delay(gap / 1000); delayMicroseconds(gap % 1000); }
-      buf[1] = 'B';
+      buf[1] = 'B'; buf[4] = _tb.len_b;
       int16_t b = _tb.len_b ? r->transmit(buf, _tb.len_b) : 0;
       _board->onAfterTransmit();
       if (a != RADIOLIB_ERR_NONE || b != RADIOLIB_ERR_NONE) _tb.fail++;
@@ -1774,6 +1800,16 @@ public:
     RecentHistory<FifoNote, 12> _ft_log;
     RecentHistory<FifoNote, 12> _ft_oddlog;
     uint32_t _ft_reads = 0, _ft_odd = 0;
+    uint16_t _tv_kind[4] = { 0, 0, 0, 0 };   // packets that weren't a whole bench packet, by how they were read (CustomLR2021::rxKind)
+    struct BadNote { uint8_t len, kind, b[6]; };
+    RecentHistory<BadNote, 8> _tv_badlog;
+    void noteBad(const uint8_t* bytes, int len, uint8_t kind) {
+      _tv_kind[kind & 3]++;
+      BadNote n = { (uint8_t)len, kind, { 0, 0, 0, 0, 0, 0 } };
+      for (int i = 0; i < 6 && i < len; i++) n.b[i] = bytes[i];
+      _tv_badlog.add(n);
+    }
+    uint32_t _tv_a = 0, _tv_b = 0, _tv_bad = 0, _tv_other = 0;   // bench packets passed on whole (A, B), mangled, and anything else
     uint32_t _ft_hold_ms = 0, _ft_irq_at = 0;
     bool _ft_holding = false;
 #endif

@@ -200,6 +200,31 @@ void CustomLR2021::rxResync() {
   clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
   uint16_t crc, hdr, fs;
   _rx_valid = getLoRaRxStats(&_rx_seen, &crc, &hdr, &fs) == RADIOLIB_ERR_NONE;
+  _rx_ahead = 0;
+}
+
+// One picture of the receive FIFO: the chip's packet counts, the FIFO's level and flags, and the last
+// finished packet's length. They are separate commands, and a packet that finished between them gave
+// a count saying "one finished" beside the NEXT packet's length: the read then took the wrong number
+// of bytes from the front and left the rest there, and every later packet was read from the wrong
+// place and passed on as good, for as long as the FIFO neither ran short nor overflowed (bench, 13
+// Dec 2026: 400 pairs with the second finishing at the read of the first, 317 of 420 'good' packets
+// were such bytes). So the count is taken again at the end, and all of it read again if it moved.
+int16_t CustomLR2021::rxSnapshot(uint16_t* rx, uint16_t* crc, uint16_t* hdr, uint16_t* level, uint8_t* rf, size_t* plen) {
+  for (int tries = 0; tries < 3; tries++) {
+    uint16_t fs = 0, rx2 = 0, crc2 = 0, hdr2 = 0;
+    uint8_t tf = 0;
+    int16_t st = getLoRaRxStats(rx, crc, hdr, &fs);
+    if (st == RADIOLIB_ERR_NONE) st = getRxFifoLevel(level);
+    if (st == RADIOLIB_ERR_NONE) st = getFifoIrqFlags(rf, &tf);
+    if (st != RADIOLIB_ERR_NONE) return st;
+    *plen = LR2021::getPacketLength();
+    st = getLoRaRxStats(&rx2, &crc2, &hdr2, &fs);
+    if (st != RADIOLIB_ERR_NONE) return st;
+    if (rx2 == *rx && hdr2 == *hdr) return RADIOLIB_ERR_NONE;
+    _rx_retakes++;
+  }
+  return RADIOLIB_ERR_UNKNOWN;   // packets finishing faster than they can be counted: not believable
 }
 
 int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
@@ -210,25 +235,28 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
   //    flag cleared, so it was lost and counted as a receive error;
   //  - read after both had finished: the first packet's bytes came back at the second one's length,
   //    reported as a good CRC.
+  _rx_kind = 3;
   if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0) return LR2021::readData(data, len);
 
   uint32_t irq = getIrqStatus();
-  uint16_t rx = 0, crc = 0, hdr = 0, fs = 0, level = 0;
-  uint8_t rf = 0, tf = 0;
-  int16_t st = getLoRaRxStats(&rx, &crc, &hdr, &fs);
-  if (st == RADIOLIB_ERR_NONE) st = getRxFifoLevel(&level);
-  if (st == RADIOLIB_ERR_NONE) st = getFifoIrqFlags(&rf, &tf);
+  uint16_t rx = 0, crc = 0, hdr = 0, level = 0;
+  uint8_t rf = 0;
+  size_t plen = 0;
+  int16_t st = rxSnapshot(&rx, &crc, &hdr, &level, &rf, &plen);
   if (st != RADIOLIB_ERR_NONE) {
     rxResync();
     return st;
   }
-  size_t plen = getPacketLength();
   uint16_t done = (uint16_t)(rx - _rx_seen);   // packets finished since the last read (the count wraps)
 
   // Exactly one packet finished, all of it is there, and nothing was ever pushed out of a full FIFO:
   // it is the one at the front. Bytes behind it belong to a packet still arriving.
   // Two or more finished: only the last one's length is known, so the first can't be cut out.
-  if (done != 1 || plen == 0 || level < plen || (rf & (0x10 | 0x20))) {   // 0x10 overflow, 0x20 underflow
+  // The caller took its length from the chip a moment ago: if that is no longer the front
+  // packet's, something finished in between. And the packet that was arriving at the last read can't
+  // be shorter than the bytes it had already put in: if it is, the FIFO's front isn't a packet's start.
+  if (done != 1 || plen == 0 || level < plen || (rf & (0x10 | 0x20))   // 0x10 overflow, 0x20 underflow
+      || (len != 0 && len != plen) || plen < _rx_ahead) {
     rxResync();
     return RADIOLIB_ERR_LORA_HEADER_DAMAGED;   // not a CRC failure: there are no bytes to keep as a damaged packet
   }
@@ -247,7 +275,9 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
     return st;
   }
   _rx_seen = rx;
+  _rx_ahead = (uint16_t)(level - plen);
 
+  _rx_kind = level == plen ? 0 : 1;
   if (level == plen) {
     st = clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
   } else {
