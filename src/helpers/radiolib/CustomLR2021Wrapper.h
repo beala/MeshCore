@@ -294,6 +294,17 @@ public:
       fskTick();
       if (_fsk_state == FSK_LISTENING) return 0;
     }
+    // The chip says "packet done" by raising its interrupt line, and the processor hears only the
+    // rising edge. The line stays high until the flag is cleared by a read, so a packet whose edge
+    // went unanswered is never announced again, and neither is any packet after it: one such
+    // packet and the radio is deaf until receive is restarted (bench, a NiceRF board, one interrupt
+    // dropped: 3 of 3 deaf for good, flags 00440111; a MeshTracker X1 stood like that for 4 hours).
+    // So the line's level is read on every pass: high with no interrupt noted means a packet waits.
+    if (isInRecvMode() && r->rxLineHigh() && !isIrqPending()) {
+      markIrqPending();
+      _irq_by_level++;
+      logEvent('L', 0);
+    }
     bool scan_pkt = r->isScanning() && isIrqPending();
     uint32_t errs = getPacketsRecvErrors();
     uint32_t prev_sum = _last_rx_sum;
@@ -887,8 +898,8 @@ public:
 #endif
     if (strcmp(command, "get radio.fifo") == 0) {   // see CustomLR2021::readData
       CustomLR2021* r = (CustomLR2021 *)_radio;
-      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %u unread flags cleared", (unsigned long)r->rxKept(),
-               (unsigned long)r->rxResyncs(), (unsigned)_rx_unread_cleared);
+      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %u unread flags cleared, %lu found by line level", (unsigned long)r->rxKept(),
+               (unsigned long)r->rxResyncs(), (unsigned)_rx_unread_cleared, (unsigned long)_irq_by_level);
       return true;
     }
     if (strcmp(command, "get radio.log") == 0) {   // newest first, ms before now
@@ -1349,6 +1360,7 @@ public:
     uint32_t _hc_at = 0, _hc_heard_at = 0;
     uint32_t _hc_checks = 0, _hc_restarts = 0, _hc_reinits = 0, _hc_reinit_fails = 0;
     uint8_t _hc_nocal = 0, _hc_cal_fixes = 0;
+    uint32_t _irq_by_level = 0;      // packets found by the interrupt line's level, their edge having gone unanswered
     uint32_t _irq_served = 0;        // interrupts recvRaw() has acted on
     uint32_t _hc_done_served = 0;    // that count when RxDone was last seen set
     bool _hc_done_seen = false;      // RxDone was set at the last check

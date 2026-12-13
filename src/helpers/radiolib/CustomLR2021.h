@@ -490,6 +490,13 @@ private:
     uint16_t rxSeen() const { return _rx_seen; }
     // In mesh receive: does the chip hold a finished packet (RxDone still set)? Between the interrupt
     // and its read that is normal; for longer, nothing is coming to read it (see the wrapper).
+    // In mesh receive: is the chip's interrupt line high right now? It stays high for as long as RxDone
+    // is set, and the processor is told only of the rising edge (see the wrapper's recvRaw).
+    bool rxLineHigh() {
+      if (_scan_running || _fsk_active || _link_mode != 0) return false;
+      uint32_t pin = this->mod->getIrq();
+      return pin != RADIOLIB_NC && this->mod->hal->digitalRead(pin) == this->mod->hal->GpioLevelHigh;
+    }
     bool rxDoneUnread() {
       if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0) return false;
       return (getIrqStatus() & RADIOLIB_LR2021_IRQ_RX_DONE) != 0;
