@@ -313,6 +313,7 @@ public:
     uint32_t prev_sum = _last_rx_sum;
     bool was_rx = isInRecvMode();
     bool had_irq = isIrqPending();
+    uint32_t emptied = r->rxResyncs();
 #ifdef RXFIFO_TEST
     // Bench test of the receive FIFO: optionally leave a finished packet unread for a while (a late
     // main loop), then note what the chip holds just before the read and what the read returned.
@@ -386,6 +387,16 @@ public:
       logEvent('Z', 0);
     }
 #endif
+    // The FIFO was emptied (a read that couldn't be trusted). A packet arriving at that moment goes
+    // on putting the rest of its bytes in, at the front, where the next read takes them for the
+    // start of a packet: bench, 13 Dec 2026, a read 550 ms late landing in the third of four packets
+    // sent close together, 30 of 30 times the last 94 bytes of that third packet were passed on as
+    // a good packet. So leave receive and start it again (the next pass does): the chip drops what
+    // it was receiving, and the FIFO starts empty at a packet's start.
+    if (r->rxResyncs() != emptied && isInRecvMode() && !r->isScanning()) {
+      idle();
+      logEvent('Y', 0);
+    }
 #ifdef RXFIFO_TEST
     // Bench packets ('set dbg.txpair' on the sender) say what they are: A or B, their number, their
     // length, then bytes that follow from those. Is this exactly one of them?
