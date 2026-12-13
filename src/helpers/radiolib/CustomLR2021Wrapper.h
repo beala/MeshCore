@@ -1269,9 +1269,9 @@ public:
     //  - still in receive: is the receiver alive? Seen on a NiceRF board, 12 Dec 2026: the chip said
     //    Rx for 43 hours on a busy channel and gave no packet; its signal reading stood at exactly
     //    -115 dBm on 40 samples in a row, where a live receiver's moves by a dB or more between any
-    //    few. Starting receive again cured it at once. So the signal is read about 7 times a second
+    //    few. Starting receive again cured it at once. So the signal is read twice a second
     //    (the chip's own reading changes only every millisecond or so: readings taken back to back
-    //    agree and prove nothing), and 60 identical readings in a row, about 9 s, mean hung: start
+    //    agree and prove nothing), and 60 identical readings in a row, 30 s, mean hung: start
     //    receive again. A live receiver never holds one value that long, least of all with a packet
     //    arriving.
     //    The AGC's gain step is read alongside, and its run of identical readings counted the same
@@ -1283,7 +1283,7 @@ public:
     // here for both.
     static const uint32_t HC_EVERY_MS = 3000;
     static const uint8_t HC_MODE_RX = 4;
-    static const uint32_t HC_SAMPLE_MS = 150;
+    static const uint32_t HC_SAMPLE_MS = 500;
     static const uint16_t HC_FROZEN_RUN = 60;
     static const uint32_t HC_MAGIC = 0x52484332;   // "RHC2"
     struct HealthKept {       // what the next start can still read (KeptRam.h), written at every check
