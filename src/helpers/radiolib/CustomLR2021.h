@@ -480,6 +480,8 @@ private:
     // After a read: did another packet finish that no interrupt edge announced (its RxDone came while
     // the flag was still set, or the edge fell inside the read)?
     bool rxPacketWaiting();
+    // The chip's packet count can't be trusted (see the wrapper's recvRaw): empty the FIFO, count afresh
+    void rxRecount() { rxResync(); }
     uint32_t rxResyncs() const { return _rx_resyncs; }
     uint32_t rxKept() const { return _rx_kept; }
 

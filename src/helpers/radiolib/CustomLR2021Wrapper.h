@@ -329,7 +329,16 @@ public:
 #endif
     if (had_irq) r->resetActivity();   // that packet is over: its flags were cleared with the read
     // Another packet may have finished with no interrupt edge to say so (see CustomLR2021::readData)
-    if (had_irq && was_rx && isInRecvMode() && r->rxPacketWaiting()) markIrqPending();
+    if (had_irq && was_rx && isInRecvMode() && r->rxPacketWaiting()) {
+      if (len > 0 || getPacketsRecvErrors() != errs) {
+        markIrqPending();
+      } else {
+        // Nothing was read (the chip gave no length), yet its count of finished packets isn't ours.
+        // Marking the interrupt again would bring us straight back here, on every pass, for good:
+        // seen after a chip reset, which zeroes the chip's count. Take the chip's count as it is.
+        r->rxRecount();
+      }
+    }
     if (len > 0) logEvent('R', len);
     else if (getPacketsRecvErrors() != errs) logEvent('E', 0);
     if (!isInRecvMode() && !was_rx) logEvent('S', 0);
