@@ -13,7 +13,7 @@ page is about faults.
 | Fix | Without it | Commits | Flash, where recorded |
 |---|---|---|---|
 | [One missed interrupt](#one-missed-interrupt-leaves-the-radio-deaf) | Deaf until a transmit or a reboot | `952f5449`, `2b0d1fd6` | 176 B for the first |
-| [Late reads](#late-reads-mangle-or-lose-packets) | Mangled packets passed on as good; packets lost | `3d0ecf77`, `fc16b5be`, `de89e2b1` | 272 B and 64 B for the last two |
+| [Late reads](#late-reads-mangle-or-lose-packets) | Mangled packets passed on as good; packets lost | `3d0ecf77`, `fc16b5be`, `de89e2b1`, `c31d3414` | 272 B, 64 B and 96 B for the last three |
 | [Two packets before a read](#two-packets-finished-before-a-read) | One mangled, one lost | `59bc745d` | 640 B |
 | [Receive health check](#receive-health-check) | No recovery from a hung receiver, a chip reset or a boot with no calibration | `3f73decc`, `c8d6ae64`, `2b50e32e`, `9653511b`, `d42d8a4b` | 2,176 B for the first; 352 B for `9653511b` with `2b0d1fd6` |
 | [Semtech's firmware patch](#semtechs-firmware-patch-pram) | The chip runs its unpatched ROM | `4cb3bb52` | not recorded |
@@ -90,7 +90,7 @@ in all), reads forced 200 ms late, every packet checked byte for byte:
 
 With no forced delay the final code passed on 120 of 120 whole on both boards.
 
-**The fixes.** Three commits, the second of which repairs a fault in the first:
+**The fixes.** Four commits, the second of which repairs a fault in the first:
 
 - `3d0ecf77` (4 Dec): the read uses the chip's count of finished packets. One finished: its
   bytes are read from the front and anything behind it stays, with the arriving packet's flags.
@@ -105,9 +105,14 @@ With no forced delay the final code passed on 120 of 120 whole on both boards.
   again. Without that, a packet arriving at that moment left the rest of its bytes at the front
   of the buffer, where the next read took them for a packet. Seen 30 of 30 times in a test
   built to hit it; 0 in 45 runs after.
+- `c31d3414` (13 Dec): one case is taken out of that. When the chip reports a finished packet
+  and the buffer holds no bytes at all (see [Known and not fixed](#known-and-not-fixed)),
+  there is nothing to empty and no packet half in, so the count is taken, the flags are
+  cleared and receive is left running. Two attic boards on the live mesh, 32 minutes: 7 such
+  events, 0 emptyings, 0 restarts of receive, and the read after each found exactly its packet.
 
 **Where.** `CustomLR2021::readData`, `rxSnapshot`, `rxResync`, `rxPacketWaiting`;
-`CustomLR2021Wrapper::recvRaw`. `get radio.fifo` reports "kept" and "emptied".
+`CustomLR2021Wrapper::recvRaw`. `get radio.fifo` reports "kept", "emptied" and "no bytes".
 
 **Upstream.** Draft PR #3512 describes repeaters passing on made-up packets and proposes
 rejecting any read whose buffer level differs from the length. That stops the mangled packets
@@ -228,7 +233,10 @@ Not fixes, but most of the faults above were found with them:
 - Test builds: `-DRXHEALTH_TEST` forces each fault (`set dbg.rxkill ...`) and adds a sender of
   timed packet pairs that works only on 908 MHz (`set dbg.txpair ...`). `-DRXFIFO_TEST` delays
   reads and checks the sender's packets byte for byte. `-DRX_STOCK_READ` builds with RadioLib's
-  own read, for side-by-side runs.
+  own read, for side-by-side runs. `-DRXFIFO_WHY` records why the buffer was emptied, each
+  time, with the chip's state then (`get radio.fifo.why` for the count by reason,
+  `get radio.fifo.last [n]` for the last 12; the reasons are listed at `RxWhy` in
+  `CustomLR2021.h`).
 
 All commands are described in [companion_cli.md](companion_cli.md).
 
