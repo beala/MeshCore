@@ -382,6 +382,9 @@ public:
       // its RxDone flag is still set. Nothing would ever clear it: the interrupt line stays high, no
       // edge comes again and the radio is deaf until receive is restarted (a MeshTracker X1, 13 Dec
       // 2026: 4 hours, flags 00440111, cured by a transmit). Empty the FIFO and clear the flags.
+#ifdef RXFIFO_WHY
+      r->rxWhySet(12);
+#endif
       r->rxRecount();
       _rx_unread_cleared++;
       logEvent('Z', 0);
@@ -963,6 +966,27 @@ public:
       bool hard = strcmp(how, "reset") == 0;
       if (!hard && strcmp(how, "standby") != 0) { strcpy(reply, "Error: standby, reset, fifo, rssi, off or on"); return true; }
       snprintf(reply, REPLY_MAX, "OK - %d", (int)((CustomLR2021 *)_radio)->benchKill(hard));
+      return true;
+    }
+#endif
+#ifdef RXFIFO_WHY
+    if (strcmp(command, "get radio.fifo.why") == 0) {   // emptyings by reason 1..13 (see CustomLR2021::RxWhy)
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      int n = snprintf(reply, REPLY_MAX, ">");
+      for (int i = 1; i < 14 && n < REPLY_MAX - 8; i++) n += snprintf(&reply[n], REPLY_MAX - n, " %d:%u", i, r->_why_count[i]);
+      if (n < REPLY_MAX - 40) snprintf(&reply[n], REPLY_MAX - n, "; after no bytes: %u exact, %u more, %u refused", r->_nb_next[0], r->_nb_next[1], r->_nb_next[2]);
+      return true;
+    }
+    if (memcmp(command, "get radio.fifo.last", 19) == 0) {   // [n]: the n-th newest emptying, with the chip's packet status then and at the last whole packet
+      CustomLR2021* r = (CustomLR2021 *)_radio;
+      int i = atoi(&command[19]);
+      int have = r->_why_n < CustomLR2021::RX_WHY_LOG ? r->_why_n : CustomLR2021::RX_WHY_LOG;
+      if (i < 0 || i >= have) { snprintf(reply, REPLY_MAX, "> %u: none", r->_why_n); return true; }
+      const CustomLR2021::RxWhy& e = r->_why_log[(r->_why_n - 1 - i) % CustomLR2021::RX_WHY_LOG];
+      snprintf(reply, REPLY_MAX, "> %u: %lus w%u/%u d%u a%u p%u l%u ah%u c%u h%u f%02x i%08lx st %02x%02x%02x%02x%02x%02x prev %u %lums st %02x%02x%02x%02x%02x%02x",
+               r->_why_n, (unsigned long)((millis() - e.at) / 1000), e.why, e.split, e.done, e.len, e.plen, e.level, e.ahead, e.dcrc, e.dhdr, e.rf,
+               (unsigned long)e.irq, e.st[0], e.st[1], e.st[2], e.st[3], e.st[4], e.st[5], e.prev_len, (unsigned long)e.prev_ms,
+               e.prev_st[0], e.prev_st[1], e.prev_st[2], e.prev_st[3], e.prev_st[4], e.prev_st[5]);
       return true;
     }
 #endif

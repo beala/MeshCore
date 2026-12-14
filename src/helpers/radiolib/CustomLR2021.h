@@ -86,6 +86,37 @@ private:
   uint32_t _rx_split = 0;        // first packets read that way
   uint8_t _rx_kind = 3;
   uint32_t rxBlockWaitMs() const;
+#ifdef RXFIFO_WHY
+ public:
+  // Bench: why the FIFO was emptied, each time. why: 1 the chip's answers couldn't be read (or packets
+  // finished faster than they could be counted), 2 reading the first of two failed, 3 the count says
+  // nothing new, 4 two or more finished and not told apart (split says why not: 0 not two when the
+  // length was asked, 1 a CRC failed, 2 a header failed, 3 FIFO flags or level, 4 too slow a setting,
+  // 5 something moved during the wait, 6 answers unreadable, 7 found, but changed by the read),
+  // 5 no length, 6 fewer bytes than the length, 7 overflow or underflow, 8 the length changed since
+  // the caller asked, 9 shorter than the bytes it had put in, 10 the read failed, 11 the wrapper
+  // (count differs, nothing read), 12 the wrapper (flag left set), 13 by command.
+  // st: GetLoraPacketStatus at the emptying (CR and CRC bit, length, SNR, RSSI, signal RSSI, detector);
+  // prev_*: the last packet read whole before it: its length, how long before, and the same status.
+  struct RxWhy { uint32_t at, irq; uint16_t level, plen, len, ahead; uint8_t why, done, rf, dcrc, dhdr, split;
+                 uint8_t st[6]; uint16_t prev_len; uint32_t prev_ms; uint8_t prev_st[6]; };
+  uint16_t _why_prev_len = 0; uint32_t _why_prev_at = 0; uint8_t _why_prev_st[6] = { 0 };
+  static const int RX_WHY_LOG = 12;
+  RxWhy _why_log[RX_WHY_LOG];
+  uint16_t _why_n = 0;
+  uint16_t _why_count[14] = { 0 };
+  bool _nb_pending = false;         // a no-bytes event happened and no read has followed yet
+  uint16_t _nb_next[3] = { 0 };     // the read after one: exactly its packet in the FIFO, more than it, refused
+  RxWhy _why_cur = {};
+  uint8_t _split_why = 0;
+  void rxWhySet(uint8_t why) { _why_cur.why = why; }
+ private:
+#define RX_WHY(n) _why_cur.why = (n)
+#define RX_SPLIT_WHY(n) _split_why = (n)
+#else
+#define RX_WHY(n)
+#define RX_SPLIT_WHY(n)
+#endif
   uint16_t _rx_ahead = 0;        // bytes of the next packet already in the FIFO at the last read: it can't turn out shorter
   uint32_t _rx_retakes = 0;      // times a packet finished while the FIFO's state was being read, and it was read again
   int16_t rxSnapshot(uint16_t* rx, uint16_t* crc, uint16_t* hdr, uint16_t* level, uint8_t* rf, size_t* plen);

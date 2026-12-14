@@ -195,6 +195,18 @@ int16_t CustomLR2021::scanGetStatus(ScanStatus* st) {
 // lands here again).
 void CustomLR2021::rxResync() {
   _rx_resyncs++;
+#ifdef RXFIFO_WHY
+  if (_why_cur.why == 0) _why_cur.why = 11;
+  if (_why_cur.at == 0) { _why_cur.at = this->mod->hal->millis(); _why_cur.irq = getIrqStatus(); }
+  this->SPIcommand(RADIOLIB_LR2021_CMD_GET_LORA_PACKET_STATUS, false, _why_cur.st, 6);
+  _why_cur.prev_len = _why_prev_len;
+  _why_cur.prev_ms = _why_cur.at - _why_prev_at;
+  memcpy(_why_cur.prev_st, _why_prev_st, 6);
+  _why_count[_why_cur.why < 14 ? _why_cur.why : 0]++;
+  _why_log[_why_n % RX_WHY_LOG] = _why_cur;
+  _why_n++;
+  _why_cur = {};
+#endif
   clearRxFifo();
   clearFifoIrqFlags(0x3F, 0);
   clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
@@ -242,6 +254,7 @@ uint32_t CustomLR2021::rxBlockWaitMs() const {
 size_t CustomLR2021::getPacketLength(bool update) {
   size_t last = LR2021::getPacketLength(update);
   _rx_front = 0;
+  RX_SPLIT_WHY(0);
 #ifndef RX_NO_SPLIT
   if (!_rx_valid || _scan_running || _fsk_active || _link_mode != 0 || last == 0) return last;
   // Two packets finished since the last read? The chip gives the second one's length only. If the
@@ -257,16 +270,18 @@ size_t CustomLR2021::getPacketLength(bool update) {
   uint8_t rf = 0;
   size_t second = 0;
   if (rxSnapshot(&rx, &crc, &hdr, &level, &rf, &second) != RADIOLIB_ERR_NONE || (uint16_t)(rx - _rx_seen) != 2) return last;
-  if (crc != _crc_seen || hdr != _hdr_seen) return second;
-  if ((rf & (0x10 | 0x20)) || second == 0 || level <= second) return second;
+  if (crc != _crc_seen) { RX_SPLIT_WHY(1); return second; }
+  if (hdr != _hdr_seen) { RX_SPLIT_WHY(2); return second; }
+  if ((rf & (0x10 | 0x20)) || second == 0 || level <= second) { RX_SPLIT_WHY(3); return second; }
   uint32_t wait = rxBlockWaitMs();
-  if (wait == 0) return second;
+  if (wait == 0) { RX_SPLIT_WHY(4); return second; }
   this->mod->hal->delay(wait);
   uint16_t rx2 = 0, crc2 = 0, hdr2 = 0, level2 = 0;
   uint8_t rf2 = 0;
   size_t second2 = 0;
-  if (rxSnapshot(&rx2, &crc2, &hdr2, &level2, &rf2, &second2) != RADIOLIB_ERR_NONE) return second;
-  if (rx2 != rx || level2 != level || second2 != second || hdr2 != hdr || (rf2 & (0x10 | 0x20))) return second2;
+  if (rxSnapshot(&rx2, &crc2, &hdr2, &level2, &rf2, &second2) != RADIOLIB_ERR_NONE) { RX_SPLIT_WHY(6); return second; }
+  if (rx2 != rx || level2 != level || second2 != second || hdr2 != hdr || (rf2 & (0x10 | 0x20))) { RX_SPLIT_WHY(5); return second2; }
+  RX_SPLIT_WHY(7);
   last = second;
   _rx_front = level - last;
   _rx_front_rx = rx;
@@ -294,10 +309,17 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
   size_t plen = 0;
   int16_t st = rxSnapshot(&rx, &crc, &hdr, &level, &rf, &plen);
   if (st != RADIOLIB_ERR_NONE) {
+    RX_WHY(1);
     rxResync();
     return st;
   }
   uint16_t done = (uint16_t)(rx - _rx_seen);   // packets finished since the last read (the count wraps)
+#ifdef RXFIFO_WHY
+  _why_cur = {};
+  _why_cur.at = this->mod->hal->millis(); _why_cur.irq = irq; _why_cur.level = level; _why_cur.plen = (uint16_t)plen;
+  _why_cur.len = (uint16_t)len; _why_cur.ahead = _rx_ahead; _why_cur.done = (uint8_t)done; _why_cur.rf = rf;
+  _why_cur.dcrc = (uint8_t)(crc - _crc_seen); _why_cur.dhdr = (uint8_t)(hdr - _hdr_seen); _why_cur.split = _split_why;
+#endif
 
   // Two finished, and getPacketLength() found the first one's length: read it and leave the second,
   // which the next read takes as the one packet at the front. Only if nothing moved since.
@@ -315,9 +337,13 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
       rest -= k;
     }
     if (st != RADIOLIB_ERR_NONE) {
+      RX_WHY(2);
       rxResync();
       return st;
     }
+#ifdef RXFIFO_WHY
+    _why_cur = {};
+#endif
     _rx_seen = (uint16_t)(rx - 1);   // the second is still to be read: rxPacketWaiting() says so
     _rx_ahead = (uint16_t)(level - front);   // all of the second packet
     _rx_split++;
@@ -337,6 +363,10 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
     _crc_seen = crc;
     _hdr_seen = hdr;
     _rx_nobytes++;
+#ifdef RXFIFO_WHY
+    _why_cur = {};
+    _nb_pending = true;
+#endif
     clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
     return RADIOLIB_ERR_LORA_HEADER_DAMAGED;   // counted as a receive error: no bytes came with it
   }
@@ -349,6 +379,10 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
   // be shorter than the bytes it had already put in: if it is, the FIFO's front isn't a packet's start.
   if (done != 1 || plen == 0 || level < plen || (rf & (0x10 | 0x20))   // 0x10 overflow, 0x20 underflow
       || (len != 0 && len != plen) || plen < _rx_ahead) {
+#ifdef RXFIFO_WHY
+    if (_nb_pending) { _nb_pending = false; _nb_next[2]++; }
+#endif
+    RX_WHY(done == 0 ? 3 : done != 1 ? 4 : plen == 0 ? 5 : level < plen ? 6 : (rf & (0x10 | 0x20)) ? 7 : (len != 0 && len != plen) ? 8 : 9);
     rxResync();
     return RADIOLIB_ERR_LORA_HEADER_DAMAGED;   // not a CRC failure: there are no bytes to keep as a damaged packet
   }
@@ -363,9 +397,16 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
     rest -= k;
   }
   if (st != RADIOLIB_ERR_NONE) {
+    RX_WHY(10);
     rxResync();
     return st;
   }
+#ifdef RXFIFO_WHY
+  if (_nb_pending) { _nb_pending = false; _nb_next[level == plen ? 0 : 1]++; }   // the read after a no-bytes event
+  _why_prev_len = (uint16_t)plen; _why_prev_at = _why_cur.at;
+  this->SPIcommand(RADIOLIB_LR2021_CMD_GET_LORA_PACKET_STATUS, false, _why_prev_st, 6);
+  _why_cur = {};
+#endif
   _rx_seen = rx;
   _crc_seen = crc;
   _hdr_seen = hdr;
