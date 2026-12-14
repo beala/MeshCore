@@ -968,8 +968,8 @@ public:
 #endif
     if (strcmp(command, "get radio.fifo") == 0) {   // see CustomLR2021::readData
       CustomLR2021* r = (CustomLR2021 *)_radio;
-      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %u unread flags cleared, %lu found by line level, %lu split%s", (unsigned long)r->rxKept(),
-               (unsigned long)r->rxResyncs(), (unsigned)_rx_unread_cleared, (unsigned long)_irq_by_level, (unsigned long)r->rxSplit(),
+      snprintf(reply, REPLY_MAX, "> %lu kept, %lu emptied, %lu no bytes, %u unread flags cleared, %lu found by line level, %lu split%s", (unsigned long)r->rxKept(),
+               (unsigned long)r->rxResyncs(), (unsigned long)r->rxNoBytes(), (unsigned)_rx_unread_cleared, (unsigned long)_irq_by_level, (unsigned long)r->rxSplit(),
 #ifdef RX_STOCK_READ
                " (STOCK READ build)"
 #else

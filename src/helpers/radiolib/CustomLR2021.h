@@ -91,6 +91,7 @@ private:
   int16_t rxSnapshot(uint16_t* rx, uint16_t* crc, uint16_t* hdr, uint16_t* level, uint8_t* rf, size_t* plen);
   uint32_t _rx_resyncs = 0;     // times the FIFO couldn't be trusted and was emptied (packets lost)
   uint32_t _rx_kept = 0;        // reads that left the next packet's first bytes in place
+  uint32_t _rx_nobytes = 0;     // packets the chip counted as finished with nothing in the FIFO
   void rxResync();
   int16_t ookStart(float fMHz, uint32_t bps, float rxbwKHz, uint16_t pattern, uint8_t patBits, uint8_t pktLen,
                    uint8_t crcLen, uint8_t manchester, uint8_t threshDb, uint8_t gain, int8_t threshDbm,
@@ -564,6 +565,7 @@ private:
     void rxRecount() { rxResync(); }
     uint32_t rxResyncs() const { return _rx_resyncs; }
     uint32_t rxKept() const { return _rx_kept; }
+    uint32_t rxNoBytes() const { return _rx_nobytes; }
     uint32_t rxSplit() const { return _rx_split; }
     uint32_t rxRetakes() const { return _rx_retakes; }
     uint8_t rxKind() const { return _rx_kind; }   // how the last read went: 0 one packet alone, 1 with the next arriving behind it, 2 the first of two, 3 RadioLib's own read

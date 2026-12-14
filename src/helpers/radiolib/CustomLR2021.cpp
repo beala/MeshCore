@@ -325,6 +325,22 @@ int16_t CustomLR2021::readData(uint8_t* data, size_t len) {
     return clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
   }
 
+  // One more packet counted as finished, and the FIFO holds no bytes at all. The chip does this by
+  // itself: valid header, RxDone, no CRC failure, the length of the packet before, nothing in the
+  // FIFO (two attic NiceRF boards on the live mesh, 13 Dec 2026: 19 of 19 FIFO emptyings were this,
+  // 0.3 to 0.5% of reads, 68 to 266 ms after a packet read whole, twice on both boards at the same
+  // moment; upstream MeshCore PR #3512 reports the same on other boards). There is nothing to read
+  // and nothing to empty, and no packet is half in: take the count, clear the flags, and leave
+  // receive running, so that a packet just starting is not cut off by a restart.
+  if (done == 1 && level == 0 && _rx_ahead == 0 && !(rf & (0x10 | 0x20))) {
+    _rx_seen = rx;
+    _crc_seen = crc;
+    _hdr_seen = hdr;
+    _rx_nobytes++;
+    clearIrqState(RADIOLIB_LR2021_IRQ_ALL);
+    return RADIOLIB_ERR_LORA_HEADER_DAMAGED;   // counted as a receive error: no bytes came with it
+  }
+
   // Exactly one packet finished, all of it is there, and nothing was ever pushed out of a full FIFO:
   // it is the one at the front. Bytes behind it belong to a packet still arriving.
   // Two or more finished: only the last one's length is known, so the first can't be cut out.

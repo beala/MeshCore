@@ -237,10 +237,19 @@ All commands are described in [companion_cli.md](companion_cli.md).
 - **The hang in receive.** Its cause is unknown and it has not been reproduced on the bench.
   The health check recovers from it in about 30 s.
 - **A finished packet with an empty buffer.** About 0.3 to 0.5% of the time the chip reports a
-  finished packet with a good CRC and a length, and the buffer holds no bytes (12 of 12 buffer
-  emptyings recorded on two boards in 30 minutes on the live mesh, 13 Dec). Upstream PR #3512
-  reports the same on other units. FluxCore refuses the read. Whether a real packet is lost
-  each time is not yet known.
+  finished packet with a valid header, no CRC error and a length, and the buffer holds no bytes.
+  Recorded on two attic boards on the live mesh, 13 Dec: every buffer emptying was this (12 of
+  12, then 7 of 7 with more detail). In all 7 the length was the previous packet's length, left
+  over, while the RSSI and SNR were new; it came 68 to 266 ms after a packet read whole; and
+  twice both boards reported it at the same moment, so it is something on the air and not a
+  fault in one chip. No packet the other board received was missing at those moments. So
+  nothing readable is lost: FluxCore refuses the read. Upstream's read returns that many bytes
+  from an empty buffer and passes them on, which is where the made-up packets in upstream PR
+  #3512 come from. What is on the air is not known. A likely source is the end of a second
+  copy of a flood packet that overlapped the one just received. FluxCore counts these on
+  their own (`no bytes` in `get radio.fifo`) and leaves receive running. Semtech lists no
+  such limitation (datasheet Rev 2.2 section 22, driver changelog to v2.1.0), and its newer
+  chip patch (0x16) changes nothing in receive without a timeout.
 - **Deaf to OOK after a stopped clone copy** ([issues.md](issues.md), 47). The board restarts
   itself as a workaround (`1d1b4c79`).
 - **Not tested.** The read-path fixes at any setting but SF7, 62.5 kHz; any of 13 Dec's fixes
