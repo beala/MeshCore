@@ -173,7 +173,13 @@ no image, so upstream runs the chip's unpatched ROM. `4cb3bb52` adds Semtech's i
 (type 3, version 0x13, Clear BSD) and loads it from `CustomLR2021::standby()`, once per reset.
 Tested on a XIAO + Wio-LR2021: the patch reports loaded, 10 of 10 packets received.
 
-What the patch changes inside the chip is not documented by Semtech.
+Since updated to version 0x16 (driver v2.1.0, Lora-net/usp v1.3.0), also unmodified. The way it
+is loaded didn't change. Not yet tested on a radio.
+
+Semtech's driver README lists the limitations the patch fixes. The ones that matter here: lower
+sub-GHz sensitivity with the DC-DC (SIMO) converter, and ranging (RTToF) bias, wrong RSSI and
+stalls in extended mode. New in the list since 0x13: LoRa single receive getting stuck when a
+header gives a longer payload than the one configured.
 
 ### PA tables
 
